@@ -187,21 +187,29 @@ public class ScopeService {
             if (user == null) {
                 throw new ScopeDeniedException("admin account not found");
             }
-            ScopeContext scope = adminScope(user);
-            if (scope.isPlatformAdmin()) {
-                return ReadScope.all();
-            }
-            return ReadScope.of(scope.getVisibleOrgIds(), scope.getManagedOrgIds(), scope.getManagedOrgIds());
+            return readScopeOf(adminScope(user));
         }
         if (type == PrincipalType.CLIENT) {
             String employeeId = currentAccount();
-            ClientVisibility visibility = clientVisibility(employeeId);
-            if (visibility.isAll()) {
-                return ReadScope.all();
-            }
-            return ReadScope.of(visibility.getOrgIds(), visibility.getOrgIds(), visibility.getOrgIds());
+            return readScopeOf(clientVisibility(employeeId));
         }
         throw new ScopeDeniedException("anonymous");
+    }
+
+    /** 管理范围 → 读接口范围：祖先可导航但不可读成员，跨组织查询限定在可管理组织内 */
+    public static ReadScope readScopeOf(ScopeContext scope) {
+        if (scope.isPlatformAdmin()) {
+            return ReadScope.all();
+        }
+        return ReadScope.of(scope.getVisibleOrgIds(), scope.getManagedOrgIds(), scope.getManagedOrgIds());
+    }
+
+    /** 客户端可见性 → 读接口范围：可见公司内的组织全部可读 */
+    public static ReadScope readScopeOf(ClientVisibility visibility) {
+        if (visibility.isAll()) {
+            return ReadScope.all();
+        }
+        return ReadScope.of(visibility.getOrgIds(), visibility.getOrgIds(), visibility.getOrgIds());
     }
 
     public ClientVisibility clientVisibility(String employeeId) {

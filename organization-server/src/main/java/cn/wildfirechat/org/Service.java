@@ -67,8 +67,16 @@ public interface Service {
     /** 移出高管名单 */
     RestResult deleteExecutive(String employeeId);
 
+    /** 当前登录主体 ID（管理员账号或客户端员工 ID），无登录态时返回 null */
+    String getUserId();
+
+    /** 组织所属公司，用于操作日志归属与前端展示 */
+    int companyIdOf(int organizationId);
+
     void recordOpLog(String operation, String value, boolean success);
     void recordOpLog(String userId, String operation, String value, boolean success);
+    void recordOpLog(String userId, String operation, String value, boolean success,
+                     int companyId, String targetType, String targetId);
     RestResult getLogs(int page, int count);
     RestResult clearOperationLogs();
 }

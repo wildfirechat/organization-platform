@@ -856,10 +856,8 @@ public class ServiceImpl implements Service {
             int sourceCompany = organizationTreeCache.companyOf(id);
             int targetCompany = organizationTreeCache.companyOf(newParentId);
             if (sourceCompany != targetCompany) {
-                User operator = scopeService.currentAdmin();
-                if (operator == null || !operator.isSuperAdmin()) {
-                    return RestResult.result(ERROR_INVALID_PARAMETER, "部门不能跨公司移动");
-                }
+                // 跨公司移动需要同步重算整棵子树的公司归属、任职与授权，一期先禁止
+                return RestResult.result(ERROR_INVALID_PARAMETER, "部门不能跨公司移动");
             }
         }
 
@@ -2760,6 +2758,12 @@ public class ServiceImpl implements Service {
 
     @Override
     public void recordOpLog(String userId, String operation, String value, boolean success) {
+        recordOpLog(userId, operation, value, success, 0, null, null);
+    }
+
+    @Override
+    public void recordOpLog(String userId, String operation, String value, boolean success,
+                            int companyId, String targetType, String targetId) {
         try {
             OperationLogEntity logEntity = new OperationLogEntity();
             logEntity.userId = userId;
@@ -2767,6 +2771,9 @@ public class ServiceImpl implements Service {
             logEntity.operationDesc = value;
             logEntity.result = success ? 0 : 1;
             logEntity.timestamp = System.currentTimeMillis();
+            logEntity.companyId = companyId;
+            logEntity.targetType = targetType;
+            logEntity.targetId = targetId;
             operationLogEntityRepository.save(logEntity);
         } catch (Exception e) {
             e.printStackTrace();
@@ -2999,6 +3006,11 @@ public class ServiceImpl implements Service {
         Optional<EmploymentDeptEntity> dept = employmentDeptRepository
                 .findById(new EmploymentDeptId(employeeId, departmentId));
         return dept.isPresent() && dept.get().status == EmploymentDeptEntity.STATUS_ACTIVE;
+    }
+
+    @Override
+    public int companyIdOf(int organizationId) {
+        return organizationTreeCache.companyOf(organizationId);
     }
 
     @Override

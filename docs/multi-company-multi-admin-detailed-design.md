@@ -315,3 +315,43 @@ class ScopeContext {
 - 并发：同时移动部门、导入与手工新增并发、两个超管互相停用。
 - 一致性：`t_relationship` 与 `t_employment_dept` 对账、`member_count` 对账、`managerId` 归属校验。
 - 迁移：人数/部门数一致、根节点↔公司一一对应、`bottom=true`↔部门任职一一对应。
+
+---
+
+## 10. 一期实现说明与偏差记录（2026-xx）
+
+一期已落地的内容与本文档的偏差，避免后续开发按旧假设返工：
+
+### 10.1 已落地
+
+| 模块 | 实现 |
+| --- | --- |
+| 数据模型 | `t_employment` / `t_employment_dept` / `t_admin_scope` / `t_system_config` / `t_schema_version`；`t_user.status`、`t_organization.company_id/org_type/status`、`t_optlog.company_id/target_*`、`t_import_job.operator_account` |
+| 迁移 | `DataMigrationRunner`：V1 组织公司归属、V2 角色映射与默认配置、V3 任职回填；启动时幂等执行，失败阻止启动；启动后检查重复手机号/邮箱并告警 |
+| 范围 | `ScopeService` / `ScopeContext` / `ReadScope`：范围动态展开、祖先只读、平台全量、只读管理员；`OrganizationTreeCache` 内存快照重建 |
+| 角色 | `super_admin` / `admin` / `viewer`；停用账号登录失败；停用/改密/降级踢出 Shiro 会话；最后一个可用超管保护 |
+| 接口 | 新增 `/api/admin/**`（管理员管理、授权、公司、客户端设置）；补齐 `organization/employees`、`batch_employees` 权限；`account` 按主体返回；新增 `org_version` |
+| 读写范围 | 组织树/详情/搜索/成员、员工查询/搜索/关系、高管、使用情况、日志、导入任务全部接入范围；写操作全部前置范围校验 |
+| 员工 | `EmployeeDomainService`：新增/关联、全局资料只读判定、公司内任职增改、部门调整、移出部门、本公司离职（软删）、跨公司调动（超管）、全局删除（超管）、无有效任职自动删 IM 用户 |
+| 日志 | 新日志按公司归属，普通管理员只能看到可见公司日志；`company_id=0` 的历史/平台日志仅平台管理员可见 |
+| 客户端 | 可见性 all / own_company；按请求实时计算；`client.org_version` 自增 + `/api/org_version` |
+| 前端 | 管理员与权限页（增删改停用、范围授权、公司创建、重置密码）、客户端设置页、角色菜单、离职弹窗改为「移出部门 / 本公司离职 / 全局删除」、跨公司人员全局资料只读提示 |
+
+### 10.2 与详细设计的偏差（有意为之，二期收敛）
+
+1. **`t_executive` 未加公司维度**：一期保留全局表，列表/增删按员工所在范围过滤；二期再做 `(employee_id, company_id)` 主键迁移（涉及存量数据归属，单独迁移版本）。
+2. **`t_employee` 旧列保留为“回滚镜像”**：读路径已改为 `t_employment`，写路径同时写旧列（一份单向镜像，不作为权威数据），二期删除旧列。这样一期可以快速回滚到旧版本。
+3. **接口没有完全拆成 `/api/admin/**` 与 `/api/client/**`**：为兼容已有 IM 客户端，客户端读接口保留原路径；服务层通过 `ScopeService.principalType()` 区分管理员（范围）与客户端（可见性）。新增的管理类接口已放 `/api/admin/**`。二期再把客户端接口迁到 `/api/client/**` 并为旧路径保留别名。
+4. **导入只做了“范围预检 + 管理员归属”**：整文件两阶段预检、`t_import_job_error` 明细表、执行前复检、IM 补偿队列属于二期；一期普通管理员导入时不能建公司/写范围外组织，越权整批失败。
+5. **跨公司部门移动禁止**：跨公司会改变整棵子树的 `company_id`、任职与授权，一期直接拒绝，二期随 `transferCompany` 一起处理。
+6. **唯一约束未加**：`t_employee.mobile/email` 的唯一约束需要先清洗存量重复数据，迁移器会在启动时列出重复项，确认后再补建。
+7. **操作日志的范围归属覆盖了组织/员工/群操作**；高管、导入、全局删除等平台级操作仍记 `company_id=0`（仅平台管理员可见），二期补齐。
+
+### 10.3 二期待办（按优先级）
+
+1. 导入两阶段：全量预检、错误明细表、执行前权限/数据复检、IM 同步补偿与对账；
+2. 客户端接口拆分 `/api/client/**` 与可见性缓存失效的 IM 通知；
+3. `t_executive` 公司维度与迁移；`t_employee` 旧列删除；唯一约束补建；
+4. 跨公司部门移动（整棵子树重算）；
+5. 数据一致性对账任务（关系表 vs 任职表、member_count、managerId、IM 用户）；
+6. 越权测试矩阵与并发测试（详见 §9 验收补充）。
