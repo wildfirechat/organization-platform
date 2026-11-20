@@ -170,7 +170,9 @@ public class EmployeeDomainService {
         EmploymentEntity employment = employmentRepository
                 .findByEmployeeIdAndCompanyId(employee.employeeId, companyId).orElse(null);
         boolean needEmployment = employment == null || employment.status != EmploymentEntity.STATUS_ACTIVE;
-        if (needEmployment) {
+        if (needEmployment || hasEmploymentInfo(pojo)) {
+            // 新建任职，或导入/编辑明确带入了公司内任职字段时更新本公司任职信息；
+            // 只做“关联”而没有带任职字段的调用不会覆盖原有任职信息。
             upsertEmployment(pojo, employee.employeeId, companyId, true, now, true);
         }
         upsertEmploymentDept(employee.employeeId, companyId, target.id, needEmployment, pojo.sort, now);
@@ -1002,6 +1004,13 @@ public class EmployeeDomainService {
         }
         List<Integer> companies = employmentRepository.findActiveCompanyIds(entity.employeeId);
         return companies.isEmpty() ? 0 : companies.get(0);
+    }
+
+    /** 调用方是否明确带入了公司内任职字段（用于“关联已有人员”时避免误清空任职信息） */
+    private static boolean hasEmploymentInfo(EmployeePojo pojo) {
+        return pojo.title != null || pojo.level != 0 || pojo.jobNumber != null
+                || pojo.joinTime != null || pojo.office != null || pojo.ext != null
+                || pojo.city != null;
     }
 
     private static boolean isBlank(String value) {

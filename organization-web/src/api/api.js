@@ -105,6 +105,11 @@ export default {
         return axios.get('/import/' + jobId);
     },
 
+    /** 导入预检错误明细（按行号定位） */
+    async queryImportJobErrors(jobId, page = 0, count = 100) {
+        return axios.get(`/import/${jobId}/errors?page=${page}&count=${count}`);
+    },
+
     async getLogs(page = 0, count = 20) {
         return axios.post('/logs?page=' + page + '&count=' + count);
     },

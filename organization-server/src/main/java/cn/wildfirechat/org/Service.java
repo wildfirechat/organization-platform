@@ -58,6 +58,8 @@ public interface Service {
     RestResult queryUnassignedEmployees(int page, int count);
     RestResult importOrganization(MultipartFile file);
     RestResult queryImportJob(String jobId);
+    /** 导入预检错误明细（普通管理员只能查自己的任务） */
+    RestResult queryImportJobErrors(String jobId, int page, int count);
     RestResult resetAll();
 
     /** 高管名单：与员工表 join，按加入时间倒序 */

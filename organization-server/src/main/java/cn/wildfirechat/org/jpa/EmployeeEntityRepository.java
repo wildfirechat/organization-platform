@@ -16,6 +16,10 @@ public interface EmployeeEntityRepository extends CrudRepository<EmployeeEntity,
 
     Optional<EmployeeEntity> findByEmail(String email);
 
+    List<EmployeeEntity> findByMobileIn(Collection<String> mobiles);
+
+    List<EmployeeEntity> findByEmailIn(Collection<String> emails);
+
     @Query(value = "select distinct mobile from t_employee where mobile in ?1", nativeQuery = true)
     List<String> findExistingMobiles(Collection<String> mobiles);
 

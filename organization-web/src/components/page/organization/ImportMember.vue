@@ -74,6 +74,28 @@
         </el-dialog>
 
         <el-dialog
+            title="预检未通过"
+            v-model="precheckErrorsVisible"
+            width="760px">
+            <el-alert type="error" :closable="false" show-icon
+                      title="存在非法数据，本次未导入任何数据"
+                      :description="`共 ${errorTotal} 条错误，请按行号修正后重新上传`"/>
+            <el-table :data="precheckErrors" height="380" class="fail-table" empty-text="暂无错误明细">
+                <el-table-column prop="rowNo" label="Excel 行号" width="110" align="center"/>
+                <el-table-column prop="column" label="字段" width="140"/>
+                <el-table-column prop="reason" label="失败原因"/>
+            </el-table>
+            <div class="wf-actions" v-if="errorTotal > precheckErrors.length" style="margin-top: 10px">
+                <el-button :loading="loadingMoreErrors" @click="loadMoreErrors">加载更多</el-button>
+            </div>
+            <template #footer>
+                <div class="wf-actions">
+                    <el-button type="primary" @click="closePrecheckErrors">知道了</el-button>
+                </div>
+            </template>
+        </el-dialog>
+
+        <el-dialog
             title="导入失败明细"
             v-model="failDetailsVisible"
             width="600px">
@@ -113,6 +135,12 @@ export default {
             submitting: false,
             progressVisible: false,
             failDetailsVisible: false,
+            precheckErrorsVisible: false,
+            precheckErrors: [],
+            errorTotal: 0,
+            errorPage: 0,
+            loadingMoreErrors: false,
+            currentJobId: '',
             pollTimer: null,
             job: {
                 status: 'PENDING',
@@ -147,8 +175,11 @@ export default {
                 case 'PENDING':
                     return '等待处理';
                 case 'PROCESSING':
+                    if (this.job.total === 0) {
+                        return '正在预检整文件（通过后才写入数据）';
+                    }
                     if (this.job.processed === 0) {
-                        return '正在解析数据';
+                        return '预检通过，正在准备导入';
                     }
                     if (this.job.total > 0 && this.job.processed < this.job.departmentCount) {
                         return '正在保存部门';
@@ -220,6 +251,7 @@ export default {
             this.disableSubmitButton = true;
         },
         startPolling(jobId) {
+            this.currentJobId = jobId;
             this.progressVisible = true;
             this.job = {
                 status: 'PENDING',
@@ -260,7 +292,7 @@ export default {
                                 }, 100);
                             }
                         } else {
-                            this.$message.error(this.job.errorMessage || '导入失败');
+                            await this.showPrecheckErrors(jobId);
                             this.resetUpload();
                         }
                     }
@@ -268,6 +300,36 @@ export default {
             } catch (e) {
                 console.error('query import job failed', e);
             }
+        },
+        async showPrecheckErrors(jobId) {
+            try {
+                const data = await api.queryImportJobErrors(jobId, 0, 100);
+                this.errorTotal = data.totalCount || 0;
+                this.precheckErrors = data.contents || [];
+                this.errorPage = 0;
+                if (this.errorTotal > 0) {
+                    this.precheckErrorsVisible = true;
+                } else {
+                    this.$message.error(this.job.errorMessage || '导入失败');
+                }
+            } catch (e) {
+                this.$message.error(this.job.errorMessage || '导入失败');
+            }
+        },
+        async loadMoreErrors() {
+            this.loadingMoreErrors = true;
+            try {
+                const nextPage = this.errorPage + 1;
+                const data = await api.queryImportJobErrors(this.currentJobId, nextPage, 100);
+                this.errorPage = nextPage;
+                this.precheckErrors = this.precheckErrors.concat(data.contents || []);
+            } finally {
+                this.loadingMoreErrors = false;
+            }
+        },
+        closePrecheckErrors() {
+            this.precheckErrorsVisible = false;
+            this.resetUpload();
         },
         closeFailDetails() {
             this.failDetailsVisible = false;

@@ -648,6 +648,18 @@ public class ApiController {
         return mService.queryImportJob(jobId);
     }
 
+    /**
+     * 导入预检错误明细：整文件预检会汇总全部错误，前端按行号定位
+     */
+    @ResponseBody
+    @GetMapping(value = "/import/{jobId}/errors", produces = "application/json;charset=UTF-8")
+    public Object queryImportJobErrors(@PathVariable("jobId") String jobId,
+                                       @RequestParam(name = "page", defaultValue = "0") int page,
+                                       @RequestParam(name = "count", defaultValue = "100") int count) {
+        LOG.info("Request: queryImportJobErrors, jobId: {}, page: {}, count: {}", jobId, page, count);
+        return mService.queryImportJobErrors(jobId, page, count);
+    }
+
     @ResponseBody
     @Transactional
     @PostMapping(value = "/reset_all")

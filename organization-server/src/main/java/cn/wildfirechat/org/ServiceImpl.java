@@ -197,6 +197,12 @@ public class ServiceImpl implements Service {
     @Autowired
     private cn.wildfirechat.org.jpa.AdminScopeRepository adminScopeRepository;
     @Autowired
+    private cn.wildfirechat.org.jpa.ImportJobErrorRepository importJobErrorRepository;
+    @Autowired
+    private cn.wildfirechat.org.importer.ImportPrecheck importPrecheck;
+    @Autowired
+    private cn.wildfirechat.org.importer.ImportExecutor importPlanExecutor;
+    @Autowired
     private cn.wildfirechat.org.tree.OrganizationTreeCache organizationTreeCache;
 
     private RateLimiter rateLimiter;
@@ -2130,9 +2136,14 @@ public class ServiceImpl implements Service {
                     job.setUpdateTime(System.currentTimeMillis());
                     syncJobToDb(job);
 
-                    RestResult result = importOrganizationInternal(tempFile, job, importScope);
+                    RestResult result = runImportTwoPhase(tempFile, job, importScope, operatorId);
                     if (result.getCode() == SUCCESS.code) {
-                        job.setStatus(ImportJob.STATUS_SUCCESS);
+                        if (job.getFailCount() > 0) {
+                            job.setStatus(ImportJob.STATUS_FAILED);
+                            job.setErrorMessage("导入执行完成，但有 " + job.getFailCount() + " 行失败，详见失败明细");
+                        } else {
+                            job.setStatus(ImportJob.STATUS_SUCCESS);
+                        }
                     } else {
                         job.setStatus(ImportJob.STATUS_FAILED);
                         Object res = result.getResult();
@@ -2203,6 +2214,11 @@ public class ServiceImpl implements Service {
             for (ImportJobEntity entity : allJobs) {
                 if ((ImportJob.STATUS_SUCCESS.equals(entity.status) || ImportJob.STATUS_FAILED.equals(entity.status))
                     && entity.updateDt < deadline) {
+                    try {
+                        importJobErrorRepository.deleteByJobId(entity.jobId);
+                    } catch (Exception e) {
+                        LOG.warn("cleanup import errors failed, job: {}", entity.jobId);
+                    }
                     importJobRepository.delete(entity);
                 }
             }
@@ -2958,6 +2974,115 @@ public class ServiceImpl implements Service {
 
     private void touchOrganizationVersion() {
         systemConfigService.bumpOrgVersion();
+    }
+
+    /**
+     * 导入两阶段：整文件预检（汇总全部错误，零错误才继续） -> 权限/范围复检 -> 执行。
+     * 预检失败不产生任何业务数据副作用，错误明细落 t_import_job_error。
+     */
+    private RestResult runImportTwoPhase(File tempFile, ImportJob job, ScopeContext importScope, String operatorId) {
+        LOG.info("import precheck start, job: {}", job.getJobId());
+        cn.wildfirechat.org.importer.PrecheckResult precheck = importPrecheck.validate(tempFile, importScope);
+        saveImportErrors(job.getJobId(), precheck.errors);
+        job.setTotal(precheck.totalRows);
+        job.setFailCount(precheck.errors.size());
+        job.setSuccessCount(0);
+        job.updateProgress(0, 0, precheck.errors.size());
+        syncJobToDb(job);
+        if (precheck.hasErrors()) {
+            String message = "预检未通过，共 " + precheck.errors.size() + " 条错误"
+                    + (precheck.truncated ? "（仅保留前 " + cn.wildfirechat.org.importer.PrecheckResult.MAX_ERRORS + " 条）" : "")
+                    + "，本次未导入任何数据";
+            LOG.warn("import precheck failed, job: {}, errors: {}", job.getJobId(), precheck.errors.size());
+            return RestResult.result(ERROR_INVALID_PARAMETER, message);
+        }
+
+        // 执行前复检：管理员状态与管理范围可能已变化
+        if (operatorId == null) {
+            return RestResult.result(ERROR_NOT_LOGIN, "执行前复检失败：任务缺少操作管理员");
+        }
+        Optional<User> operator = userRepository.findByAccount(operatorId);
+        if (!operator.isPresent() || !operator.get().isEnabled()) {
+            return RestResult.result(ERROR_ACCOUNT_DISABLED, "执行前复检失败：操作管理员已被停用或删除");
+        }
+        ScopeContext freshScope = scopeService.adminScope(operator.get());
+        if (!freshScope.isPlatformAdmin() && freshScope.getManagedOrgIds().isEmpty()) {
+            return RestResult.result(ERROR_NO_RIGHT, "执行前复检失败：管理范围已被收回");
+        }
+        cn.wildfirechat.org.importer.PrecheckResult recheck = importPrecheck.validate(tempFile, freshScope);
+        if (recheck.hasErrors()) {
+            saveImportErrors(job.getJobId(), recheck.errors);
+            job.setFailCount(recheck.errors.size());
+            syncJobToDb(job);
+            return RestResult.result(ERROR_NO_RIGHT, "执行前复检未通过（权限或数据已变化），本次未导入任何数据");
+        }
+        job.setTotal(recheck.rows.size());
+        job.setFailCount(0);
+        job.setErrorMessage(null);
+        syncJobToDb(job);
+
+        ScopeService.setThreadScope(freshScope);
+        importPlanExecutor.execute(recheck, job, freshScope);
+        return RestResult.ok(null);
+    }
+
+    private void saveImportErrors(String jobId, List<cn.wildfirechat.org.importer.ImportError> errors) {
+        try {
+            importJobErrorRepository.deleteByJobId(jobId);
+            if (errors == null || errors.isEmpty()) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            List<ImportJobErrorEntity> entities = new ArrayList<>(errors.size());
+            for (cn.wildfirechat.org.importer.ImportError error : errors) {
+                ImportJobErrorEntity entity = new ImportJobErrorEntity();
+                entity.jobId = jobId;
+                entity.rowNo = error.rowNo;
+                entity.column = error.column;
+                entity.reason = error.reason;
+                entity.createDt = now;
+                entities.add(entity);
+            }
+            importJobErrorRepository.saveAll(entities);
+        } catch (Exception e) {
+            LOG.error("save import errors failed, job: {}, error: {}", jobId, e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public RestResult queryImportJobErrors(String jobId, int page, int count) {
+        if (page < 0) {
+            page = 0;
+        }
+        if (count <= 0 || count > 200) {
+            count = 100;
+        }
+        Optional<ImportJobEntity> optional = importJobRepository.findById(jobId);
+        if (!optional.isPresent()) {
+            return RestResult.error(ERROR_NOT_EXIST);
+        }
+        ScopeContext scope = scopeService.requireAdminScope();
+        if (!scope.isPlatformAdmin()) {
+            String current = scopeService.currentAccount();
+            if (optional.get().operatorAccount == null || !optional.get().operatorAccount.equals(current)) {
+                return RestResult.error(ERROR_NO_RIGHT);
+            }
+        }
+        Page<ImportJobErrorEntity> errorPage = importJobErrorRepository
+                .findByJobIdOrderByRowNoAscIdAsc(jobId, PageRequest.of(page, count));
+        PageResponse<ImportJobErrorPojo> response = new PageResponse<>();
+        response.totalCount = (int) errorPage.getTotalElements();
+        response.totalPages = errorPage.getTotalPages();
+        response.currentPage = page;
+        response.contents = new ArrayList<>();
+        errorPage.getContent().forEach(entity -> {
+            ImportJobErrorPojo pojo = new ImportJobErrorPojo();
+            pojo.rowNo = entity.rowNo;
+            pojo.column = entity.column;
+            pojo.reason = entity.reason;
+            response.contents.add(pojo);
+        });
+        return RestResult.ok(response);
     }
 
     /** 导入范围校验：普通管理员不能创建根公司和范围外组织；所有写入必须落在管理范围内 */
