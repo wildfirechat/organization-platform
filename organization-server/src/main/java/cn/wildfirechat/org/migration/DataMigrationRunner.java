@@ -143,12 +143,14 @@ public class DataMigrationRunner implements ApplicationRunner {
      * 旧 admin -> super_admin，旧 user -> viewer（只读管理员），其他未知角色 -> viewer（最小权限）。
      */
     private void migrateRolesAndConfig() {
+        // 旧版本的 admin 实际是“全局管理员”，升级后必须变成超级管理员；
+        // 新版本的普通管理员角色同样叫 admin，这里依赖迁移只执行一次（t_schema_version）避免误伤。
         for (User user : userRepository.findAll()) {
             String role = user.getRole();
-            if (User.ROLE_SUPER_ADMIN.equals(role) || User.ROLE_ADMIN.equals(role) || User.ROLE_VIEWER.equals(role)) {
+            if (User.ROLE_SUPER_ADMIN.equals(role) || User.ROLE_VIEWER.equals(role)) {
                 continue;
             }
-            if ("admin".equals(role)) {
+            if ("admin".equals(role) || User.ROLE_ADMIN.equals(role)) {
                 user.setRole(User.ROLE_SUPER_ADMIN);
             } else {
                 user.setRole(User.ROLE_VIEWER);

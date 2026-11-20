@@ -373,5 +373,6 @@ class ScopeContext {
 | 客户端可见性与缓存版本 | `clientVisibility` all/own_company；`ReadScope` 客户端分支；`client.org_version` + `/api/org_version` + 变更自增 | `ScopeServiceScopeTests` 中客户端可见性用例、`ScopeContextTests` 客户端 ReadScope 用例 |
 | 管理后台角色菜单与授权页面 | `AdminManage.vue`（管理员/授权/公司）、`ClientSettings.vue`、侧边栏角色菜单、离职弹窗改造、全局资料只读提示 | `npm run build` 成功；接口与后端一致 |
 
-全量测试：`mvn test` → 37 个测试全部通过（scope 18 + import 11 + H2 集成 5 + 既有 3）。
+全量测试：`mvn test` → **97 个测试全部通过**。详细用例矩阵、执行结果与联调清单见
+[`multi-company-multi-admin-test-plan.md`](multi-company-multi-admin-test-plan.md)。
 构建：`mvn -DskipTests package` 成功；`npm run build` 成功并同步到 server static（static 目录已 gitignore）。

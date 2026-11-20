@@ -529,7 +529,8 @@ public class EmployeeDomainService {
         relationshipEntityRepository.deleteAll(relationships);
         employmentDeptRepository.deleteAll(employmentDeptRepository.findByEmployeeId(employeeId));
         employmentRepository.deleteAll(employmentRepository.findByEmployeeId(employeeId));
-        executiveRepository.deleteById(employeeId);
+        // 注意：Spring Data JPA 的 deleteById 在记录不存在时会抛异常，高管标记可能本来就不存在
+        executiveRepository.findById(employeeId).ifPresent(executiveRepository::delete);
         employeeEntityRepository.deleteById(employeeId);
         if (userPasswordRepository != null) {
             try {

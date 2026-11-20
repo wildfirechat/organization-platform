@@ -81,6 +81,8 @@ class ImportPrecheckH2Tests {
     @Autowired
     private AdminScopeRepository adminScopeRepository;
     @Autowired
+    private EmploymentRepository employmentRepository;
+    @Autowired
     private ScopeService scopeService;
     @Autowired
     private OrganizationTreeCache organizationTreeCache;
@@ -234,6 +236,127 @@ class ImportPrecheckH2Tests {
                 row("u2", "李四", "13800000011", "预检测试公司/技术中心/研发部", "是")));
         PrecheckResult result = importPrecheck.validate(file, ScopeContext.platform(false));
         assertTrue(result.errors.stream().anyMatch(e -> "部门负责人".equals(e.column)));
+    }
+
+
+    @Test
+    @Transactional
+    void existingEmployeeWithSameProfileCanBeLinked() throws Exception {
+        EmployeeEntity existing = new EmployeeEntity();
+        existing.employeeId = "emp_link_1";
+        existing.name = "张三";
+        existing.mobile = "13800000020";
+        existing.gender = 1;
+        existing.createDt = System.currentTimeMillis();
+        existing.updateDt = existing.createDt;
+        employeeEntityRepository.save(existing);
+
+        File file = workbook(Collections.singletonList(row("", "张三", "13800000020",
+                "预检测试公司/技术中心/研发部", "否")));
+        PrecheckResult result = importPrecheck.validate(file, ScopeContext.platform(false));
+        assertTrue(result.errors.isEmpty(), () -> "已有人员同资料应允许关联：" + describe(result));
+        assertEquals("emp_link_1", result.rows.get(0).existingEmployeeId);
+    }
+
+    @Test
+    @Transactional
+    void levelAndJoinTimeFormatIsReported() throws Exception {
+        String[] data = row("u1", "张三", "13800000021", "预检测试公司/技术中心/研发部", "否");
+        data[12] = "2022/01/01";
+        data[14] = "abc";
+        File file = workbook(Collections.singletonList(data));
+        PrecheckResult result = importPrecheck.validate(file, ScopeContext.platform(false));
+        assertTrue(result.errors.stream().anyMatch(e -> "入职时间".equals(e.column)));
+        assertTrue(result.errors.stream().anyMatch(e -> "级别".equals(e.column)));
+    }
+
+    @Test
+    @Transactional
+    void jobNumberConflictInDatabaseIsReported() throws Exception {
+        EmployeeEntity existing = new EmployeeEntity();
+        existing.employeeId = "emp_job_1";
+        existing.name = "已有员工";
+        existing.mobile = "13800000022";
+        existing.gender = 1;
+        existing.createDt = System.currentTimeMillis();
+        existing.updateDt = existing.createDt;
+        employeeEntityRepository.save(existing);
+        EmploymentEntity employment = new EmploymentEntity();
+        employment.employeeId = "emp_job_1";
+        employment.companyId = company;
+        employment.jobNumber = "J-EXIST";
+        employment.status = EmploymentEntity.STATUS_ACTIVE;
+        employment.createDt = System.currentTimeMillis();
+        employment.updateDt = employment.createDt;
+        employmentRepository.save(employment);
+
+        String[] data = row("", "新员工", "13800000023", "预检测试公司/技术中心/研发部", "否");
+        data[5] = "J-EXIST";
+        File file = workbook(Collections.singletonList(data));
+        PrecheckResult result = importPrecheck.validate(file, ScopeContext.platform(false));
+        assertTrue(result.errors.stream().anyMatch(e -> "工号".equals(e.column)));
+    }
+
+    @Test
+    @Transactional
+    void multiDepartmentWithManagerMappingPasses() throws Exception {
+        String[] data = row("u1", "张三", "13800000024",
+                "预检测试公司/技术中心/研发部,预检测试公司/市场部", "是,否");
+        File file = workbook(Collections.singletonList(data));
+        PrecheckResult result = importPrecheck.validate(file, ScopeContext.platform(false));
+        assertTrue(result.errors.isEmpty(), () -> "多部门应通过：" + describe(result));
+        assertEquals(2, result.rows.get(0).leafPaths.size());
+        assertTrue(result.managerByPath.containsKey("预检测试公司/技术中心/研发部"));
+        assertFalse(result.managerByPath.containsKey("预检测试公司/市场部"));
+    }
+
+    @Test
+    @Transactional
+    void duplicateUserIdInFileIsReported() throws Exception {
+        File file = workbook(Arrays.asList(
+                row("dup_user", "张三", "13800000025", "预检测试公司/技术中心/研发部", "否"),
+                row("dup_user", "李四", "13800000026", "预检测试公司/技术中心/研发部", "否")));
+        PrecheckResult result = importPrecheck.validate(file, ScopeContext.platform(false));
+        assertTrue(result.errors.stream().anyMatch(e -> "用户ID".equals(e.column) && e.reason.contains("重复")));
+    }
+
+    @Test
+    @Transactional
+    void emptyDataRowsIsReported() throws Exception {
+        File file = workbook(Collections.emptyList());
+        PrecheckResult result = importPrecheck.validate(file, ScopeContext.platform(false));
+        assertTrue(result.errors.stream().anyMatch(e -> "文件".equals(e.column)));
+    }
+
+    @Test
+    @Transactional
+    void superAdminCanImportAcrossCompanies() throws Exception {
+        int companyB = createOrganization("预检第二公司", 0, 0);
+        int deptB = createOrganization("B研发部", companyB, 1);
+        organizationTreeCache.invalidate();
+
+        String[] data = row("u1", "张三", "13800000027",
+                "预检测试公司/技术中心/研发部,预检第二公司/B研发部", "否,否");
+        File file = workbook(Collections.singletonList(data));
+        PrecheckResult result = importPrecheck.validate(file, ScopeContext.platform(false));
+        assertTrue(result.errors.isEmpty(), () -> "超管跨公司导入应通过：" + describe(result));
+        assertTrue(result.organizations.containsKey("预检第二公司/B研发部"));
+        assertEquals(deptB, result.organizations.get("预检第二公司/B研发部").existingId);
+    }
+
+    @Test
+    @Transactional
+    void departmentAdminCannotImportIntoAnotherCompany() throws Exception {
+        int companyB = createOrganization("预检第三公司", 0, 0);
+        createOrganization("C研发部", companyB, 1);
+        organizationTreeCache.invalidate();
+        ScopeContext deptScope = departmentAdminScope("dev_admin5", dev);
+
+        String[] data = row("u1", "张三", "13800000028",
+                "预检测试公司/技术中心/研发部,预检第三公司/C研发部", "否,否");
+        File file = workbook(Collections.singletonList(data));
+        PrecheckResult result = importPrecheck.validate(file, deptScope);
+        assertFalse(result.errors.isEmpty());
     }
 
     // ------------------------------------------------------------------ helpers
