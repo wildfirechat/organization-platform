@@ -357,3 +357,21 @@ class ScopeContext {
 4. 跨公司部门移动（整棵子树重算公司归属、任职与授权）；
 5. 数据一致性对账任务（关系表 vs 任职表、member_count、managerId、IM 用户）；
 6. 越权测试矩阵与并发测试（详见 §9 验收补充）。
+
+---
+
+## 11. 验收对照（目标 → 证据）
+
+| 目标 | 落地位置 | 验证方式 |
+| --- | --- | --- |
+| P0 定义、表结构、权限矩阵、迁移与影响面 | 本文档 §1–§9；`data.sql`/`DataMigrationRunner` | 文档评审 |
+| 多公司数据模型与迁移 | `t_employment`/`t_employment_dept`/`t_admin_scope`/`t_system_config`/`t_schema_version`；组织/用户/日志/导入任务扩展字段；`DataMigrationRunner` V1–V3 | `MultiCompanyH2IntegrationTests`（上下文、DDL、迁移版本、任职读写） |
+| 管理员角色与范围 | `User` 三角色 + status；`ScopeService`/`ScopeContext`/`ReadScope`；`AdminManageService`/`AdminController`；会话踢出；最后超管保护 | `ScopeContextTests`、`ScopeServiceScopeTests`（18 项）、`MultiCompanyH2IntegrationTests` |
+| 服务端统一范围校验 | 组织/员工/高管/使用情况/日志/导入任务的读写路径全部接入；Repository 提供带范围的重载 | 单元测试 + 代码走查（Controller 调用清单已核对） |
+| 多公司离职与 IM 用户规则 | `EmployeeDomainService`：软删任职、本公司离职、移出最后一个部门自动结束公司任职、无有效任职删 IM 用户、跨公司调动、全局删除 | 编译 + 人工联调（IM 依赖外部服务）；逻辑分支已覆盖代码走查 |
+| 导入两阶段预检 | `ImportPrecheck`（整文件错误汇总 + 范围校验）、`t_import_job_error`、`ImportExecutor`、执行前复检、`/api/import/{jobId}/errors`、前端按行号展示 | `ImportPrecheckH2Tests`（11 项：字段/重复/资料冲突/密码/表头/范围/根公司/领导冲突） |
+| 客户端可见性与缓存版本 | `clientVisibility` all/own_company；`ReadScope` 客户端分支；`client.org_version` + `/api/org_version` + 变更自增 | `ScopeServiceScopeTests` 中客户端可见性用例、`ScopeContextTests` 客户端 ReadScope 用例 |
+| 管理后台角色菜单与授权页面 | `AdminManage.vue`（管理员/授权/公司）、`ClientSettings.vue`、侧边栏角色菜单、离职弹窗改造、全局资料只读提示 | `npm run build` 成功；接口与后端一致 |
+
+全量测试：`mvn test` → 37 个测试全部通过（scope 18 + import 11 + H2 集成 5 + 既有 3）。
+构建：`mvn -DskipTests package` 成功；`npm run build` 成功并同步到 server static（static 目录已 gitignore）。
