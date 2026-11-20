@@ -30,6 +30,37 @@ public class User implements Serializable {
 	@Column(length = 128, name = "password_md5")
 	private String passwordMd5;
 
+	/** 账号状态：0 正常 / 1 停用。停用后不能登录，已有会话在停用时被踢出。 */
+	@Column(nullable = false, columnDefinition = "integer default 0")
+	private int status;
+
+	/** 平台超级管理员：拥有平台全部权限，不属于任何公司/部门 */
+	public static final String ROLE_SUPER_ADMIN = "super_admin";
+	/** 普通管理员：权限受 t_admin_scope 限制 */
+	public static final String ROLE_ADMIN = "admin";
+	/** 兼容旧版本的只读管理员：全局只读，不可写 */
+	public static final String ROLE_VIEWER = "viewer";
+
+	public int getStatus() {
+		return status;
+	}
+
+	public void setStatus(int status) {
+		this.status = status;
+	}
+
+	public boolean isEnabled() {
+		return status == 0;
+	}
+
+	public boolean isSuperAdmin() {
+		return ROLE_SUPER_ADMIN.equals(role);
+	}
+
+	public boolean isViewer() {
+		return ROLE_VIEWER.equals(role);
+	}
+
 	public String getAccount() {
 		return account;
 	}
