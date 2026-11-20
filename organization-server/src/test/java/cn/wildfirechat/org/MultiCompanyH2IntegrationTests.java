@@ -62,7 +62,7 @@ import static org.junit.jupiter.api.Assertions.*;
         "wfc.all_client_support_ssl=false",
         "server.port=0"
 })
-class MultiCompanyH2IntegrationTest {
+class MultiCompanyH2IntegrationTests {
 
     @Autowired
     private OrganizationEntityRepository organizationEntityRepository;

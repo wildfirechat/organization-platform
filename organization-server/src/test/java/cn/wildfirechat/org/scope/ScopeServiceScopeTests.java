@@ -19,7 +19,7 @@ import static org.mockito.Mockito.when;
  * <p>覆盖：超管/只读管理员/停用账号、公司范围含全部下级、部门范围含祖先导航、多范围并集、
  * 客户端可见性的 all / own_company / 外部人员。
  */
-class ScopeServiceScopeTest {
+class ScopeServiceScopeTests {
 
     private ScopeService scopeService;
     private AdminScopeRepository adminScopeRepository;

@@ -823,6 +823,7 @@ public class ServiceImpl implements Service {
             }
         }
         updateOrganizationMemberCount(entity.id);
+        touchOrganizationVersion();
         return RestResult.ok(null);
     }
 
@@ -1561,6 +1562,7 @@ public class ServiceImpl implements Service {
             if (createGroupResultIMResult != null && createGroupResultIMResult.getErrorCode() == ErrorCode.ERROR_CODE_SUCCESS) {
                 entity.groupId = createGroupResultIMResult.result.getGroup_id();
                 organizationEntityRepository.save(entity);
+                touchOrganizationVersion();
                 LOG.info("Organization group created successfully, id: {}, groupId: {}", id, entity.groupId);
             } else {
                 LOG.error("Create group failed, code: {}, msg: {}", 
@@ -1595,6 +1597,7 @@ public class ServiceImpl implements Service {
         entity.groupId = null;
         entity.updateDt = System.currentTimeMillis();
         organizationEntityRepository.save(entity);
+        touchOrganizationVersion();
 
         try {
             GroupAdmin.dismissGroup(mAdminId, groupId, null, null);
@@ -1688,6 +1691,7 @@ public class ServiceImpl implements Service {
             throw new IMServerException();
         }
 
+        touchOrganizationVersion();
         return RestResult.ok(null);
     }
 

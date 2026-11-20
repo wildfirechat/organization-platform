@@ -63,7 +63,7 @@ import static org.junit.jupiter.api.Assertions.*;
         "wfc.all_client_support_ssl=false",
         "server.port=0"
 })
-class ImportPrecheckH2Test {
+class ImportPrecheckH2Tests {
 
     private static final String[] HEADERS = {
             "用户ID", "姓名", "手机号", "邮箱", "部门", "工号", "性别（男/女）", "城市",

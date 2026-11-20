@@ -366,11 +366,41 @@ public class EmployeeDomainService {
         dept.updateDt = now;
         employmentDeptRepository.save(dept);
         ensurePrimaryDepartment(employeeId, dept.companyId, now);
+
+        // 移出该公司最后一个部门时，视为该公司已无实际任职：软删雇佣关系；
+        // 若全公司都没有有效任职，按离职规则自动删除 IM 用户。
+        boolean companyLeft = false;
+        if (employmentDeptRepository
+                .findByEmployeeIdAndCompanyIdAndStatus(employeeId, dept.companyId, EmploymentDeptEntity.STATUS_ACTIVE)
+                .isEmpty()) {
+            Optional<EmploymentEntity> employment = employmentRepository
+                    .findByEmployeeIdAndCompanyId(employeeId, dept.companyId);
+            if (employment.isPresent() && employment.get().status == EmploymentEntity.STATUS_ACTIVE) {
+                EmploymentEntity entity = employment.get();
+                entity.status = EmploymentEntity.STATUS_LEFT;
+                entity.endDt = now;
+                entity.updateDt = now;
+                employmentRepository.save(entity);
+                companyLeft = true;
+            }
+        }
+
         SyncResult sync = syncRelationships(employeeId);
         syncGroups(employeeId, sync);
         refreshPrimaryMirror(employeeId);
         systemConfigService.bumpOrgVersion();
-        LOG.info("employee {} removed from department {}", employeeId, departmentId);
+        LOG.info("employee {} removed from department {}, company left: {}", employeeId, departmentId, companyLeft);
+
+        if (companyLeft && !scopeService.hasActiveEmployment(employeeId)) {
+            try {
+                destroyImUser(employeeId);
+            } catch (Exception e) {
+                LOG.error("employee {} has no active employment but IM user destroy failed: {}",
+                        employeeId, e.getMessage(), e);
+                return RestResult.result(ERROR_IM_SERVER_ERROR,
+                        "已移出该公司最后一个部门，但 IM 用户删除失败，请稍后重试或联系超级管理员");
+            }
+        }
         return RestResult.ok(null);
     }
 

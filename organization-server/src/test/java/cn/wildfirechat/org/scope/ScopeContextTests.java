@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * 范围模型的核心语义测试：默认拒绝、祖先只读、平台全量、只读管理员。
  */
-class ScopeContextTest {
+class ScopeContextTests {
 
     private Set<Integer> set(Integer... values) {
         return new HashSet<>(Arrays.asList(values));
