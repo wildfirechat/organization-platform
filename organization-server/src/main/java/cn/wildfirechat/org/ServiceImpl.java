@@ -14,6 +14,10 @@ import cn.wildfirechat.org.model.EmployeeModel;
 import cn.wildfirechat.org.model.OrganizationTree;
 import cn.wildfirechat.org.pojo.*;
 import cn.wildfirechat.org.shiro.AuthCodeToken;
+import cn.wildfirechat.org.scope.ReadScope;
+import cn.wildfirechat.org.scope.ScopeService;
+import cn.wildfirechat.org.scope.ScopeContext;
+import cn.wildfirechat.org.exception.ScopeDeniedException;
 import cn.wildfirechat.org.tools.RateLimiter;
 import cn.wildfirechat.common.ErrorCode;
 import cn.wildfirechat.pojos.*;
@@ -177,6 +181,23 @@ public class ServiceImpl implements Service {
 
     @Autowired
     private ImportJobRepository importJobRepository;
+
+    @Autowired
+    private cn.wildfirechat.org.scope.ScopeService scopeService;
+    @Autowired
+    private cn.wildfirechat.org.config.SystemConfigService systemConfigService;
+    @Autowired
+    private cn.wildfirechat.org.assembler.EmployeeViewAssembler employeeViewAssembler;
+    @Autowired
+    private cn.wildfirechat.org.jpa.EmploymentRepository employmentRepository;
+    @Autowired
+    private cn.wildfirechat.org.jpa.EmploymentDeptRepository employmentDeptRepository;
+    @Autowired
+    private cn.wildfirechat.org.employee.EmployeeDomainService employeeDomainService;
+    @Autowired
+    private cn.wildfirechat.org.jpa.AdminScopeRepository adminScopeRepository;
+    @Autowired
+    private cn.wildfirechat.org.tree.OrganizationTreeCache organizationTreeCache;
 
     private RateLimiter rateLimiter;
 
@@ -349,25 +370,26 @@ public class ServiceImpl implements Service {
     public RestResult getAccount() {
         Subject subject = SecurityUtils.getSubject();
         if (subject.isAuthenticated()) {
-            IMResult<InputOutputUserInfo> userInfoIMResult = null;
-            try {
-                userInfoIMResult = UserAdmin.getUserByUserId((String) (subject.getPrincipal()));
-            } catch (Exception e) {
-                throw new RuntimeException(e);
+            Object principal = subject.getPrincipal();
+            User admin = scopeService.currentAdmin();
+            if (admin != null) {
+                OutputApplicationUserInfo adminInfo = new OutputApplicationUserInfo();
+                adminInfo.setUserId(admin.getAccount());
+                adminInfo.setDisplayName(admin.getAccount());
+                return RestResult.ok(adminInfo);
             }
-            if (userInfoIMResult == null) {
-                LOG.error("getAccount error {}, UserAdmin.getUserByUserId return null", subject.getPrincipal());
-            } else {
-                if (userInfoIMResult.code == 0) {
+            try {
+                IMResult<InputOutputUserInfo> userInfoIMResult = UserAdmin.getUserByUserId((String) principal);
+                if (userInfoIMResult != null && userInfoIMResult.code == 0) {
                     OutputApplicationUserInfo outputApplicationUserInfo = new OutputApplicationUserInfo();
                     InputOutputUserInfo userInfo = userInfoIMResult.getResult();
                     outputApplicationUserInfo.setUserId(userInfo.getUserId());
                     outputApplicationUserInfo.setDisplayName(userInfo.getDisplayName());
                     outputApplicationUserInfo.setPortraitUrl(userInfo.getPortrait());
                     return RestResult.ok(outputApplicationUserInfo);
-                } else {
-                    LOG.error("getAccount error {}, {}", userInfoIMResult.code, userInfoIMResult.msg);
                 }
+            } catch (Exception e) {
+                LOG.error("getAccount error: {}", e.getMessage());
             }
         }
         return RestResult.error(ERROR_NOT_EXIST);
@@ -542,6 +564,9 @@ public class ServiceImpl implements Service {
         entity.sort = organizationPojo.sort;
         entity.updateDt = organizationPojo.updateDt;
         entity.createDt = organizationPojo.createDt;
+        entity.companyId = organizationPojo.companyId;
+        entity.orgType = organizationPojo.orgType;
+        entity.status = organizationPojo.status;
         return entity;
     }
 
@@ -560,47 +585,109 @@ public class ServiceImpl implements Service {
         pojo.sort = entity.sort;
         pojo.updateDt = entity.updateDt;
         pojo.createDt = entity.createDt;
+        pojo.companyId = entity.companyId;
+        pojo.orgType = entity.orgType;
+        pojo.status = entity.status;
+        pojo.navOnly = entity.navOnly;
         return pojo;
+    }
+
+    /** 祖先导航节点：只保留基础导航字段，避免泄露人员/领导/人数/群等数据 */
+    private OrganizationPojo convertNavOnlyOrganization(OrganizationEntity entity) {
+        OrganizationPojo pojo = new OrganizationPojo();
+        pojo.id = entity.id;
+        pojo.parentId = entity.parentId;
+        pojo.name = entity.name;
+        pojo.sort = entity.sort;
+        pojo.companyId = entity.companyId;
+        pojo.orgType = entity.orgType;
+        pojo.status = entity.status;
+        pojo.navOnly = true;
+        return pojo;
+    }
+
+    private OrganizationPojo convertOrganizationForScope(OrganizationEntity entity, ReadScope scope) {
+        if (scope.canReadOrgMembers(entity.id)) {
+            return convertOrganization(entity);
+        }
+        return convertNavOnlyOrganization(entity);
     }
 
     @Override
     public RestResult createOrganization(OrganizationPojo organizationPojo) throws Exception {
         LOG.info("Service: createOrganization, name: {}, parentId: {}", organizationPojo.name, organizationPojo.parentId);
-        //必须有部门名称
-        if (StringUtils.isNullOrEmpty(organizationPojo.name)) {
+        if (organizationPojo == null || StringUtils.isNullOrEmpty(organizationPojo.name)) {
             LOG.warn("Create organization failed - name is empty");
             return RestResult.error(ERROR_INVALID_PARAMETER);
         }
-
-        //不能有群组id，只有创建群组成功后，再创建群组
         if (!StringUtils.isNullOrEmpty(organizationPojo.groupId)) {
             return RestResult.error(ERROR_CREATE_ORG_HAS_GROUP_ID);
         }
-
-        //检查父节点是否有效
-        if (organizationPojo.parentId > 0) {
-            Optional<OrganizationEntity> optional = organizationEntityRepository.findById(organizationPojo.parentId);
-            if (!optional.isPresent()) {
+        ScopeContext scope = scopeService.requireWritableAdmin();
+        OrganizationEntity parent = null;
+        int companyId;
+        if (organizationPojo.parentId <= 0) {
+            // 只有超级管理员可以创建根公司
+            User operator = scopeService.currentAdmin();
+            if (operator == null || !operator.isSuperAdmin()) {
+                LOG.warn("create company rejected: not super admin");
+                return RestResult.error(ERROR_NO_RIGHT);
+            }
+            companyId = 0;
+        } else {
+            Optional<OrganizationEntity> parentOptional = organizationEntityRepository.findById(organizationPojo.parentId);
+            if (!parentOptional.isPresent()) {
                 LOG.warn("Create organization failed - parent not exist: {}", organizationPojo.parentId);
+                return RestResult.error(ERROR_PARENT_NOT_EXIST);
+            }
+            parent = parentOptional.get();
+            if (!scope.canManageOrg(parent.id)) {
+                LOG.warn("create organization rejected: parent {} out of scope", parent.id);
+                return RestResult.error(ERROR_NO_RIGHT);
+            }
+            if (parent.status != OrganizationEntity.STATUS_NORMAL) {
+                return RestResult.error(ERROR_ORGANIZATION_DISABLED);
+            }
+            companyId = organizationTreeCache.companyOf(parent.id);
+            if (companyId <= 0) {
                 return RestResult.error(ERROR_PARENT_NOT_EXIST);
             }
         }
 
         OrganizationEntity entity = convertOrganization(organizationPojo);
         entity.id = 0;
-
+        entity.parentId = organizationPojo.parentId;
+        entity.companyId = companyId;
+        entity.orgType = parent == null ? OrganizationEntity.TYPE_COMPANY : OrganizationEntity.TYPE_DEPARTMENT;
+        entity.status = OrganizationEntity.STATUS_NORMAL;
         entity.createDt = System.currentTimeMillis();
         entity.updateDt = entity.createDt;
         organizationEntityRepository.save(entity);
-        OrganizationId result = new OrganizationId();
-        result.organizationId = entity.id;
-        LOG.info("Organization created successfully, id: {}, name: {}", entity.id, entity.name);
+        if (parent == null) {
+            entity.companyId = entity.id;
+            organizationEntityRepository.save(entity);
+        }
+        organizationTreeCache.invalidate();
+        touchOrganizationVersion();
+        LOG.info("Organization created successfully, id: {}, name: {}, companyId: {}", entity.id, entity.name, entity.companyId);
 
+        // 部门领导必须是该部门员工：先关联再设置，关联失败则记录告警（组织已创建，避免半途回滚）
         if (!StringUtils.isNullOrEmpty(organizationPojo.managerId)) {
-            // 将 manager 添加到新部门
-            addEmployeeToOrganization(entity, organizationPojo.managerId);
+            if (!isDepartmentMember(organizationPojo.managerId, entity.id)) {
+                EmployeePojo link = new EmployeePojo();
+                link.employeeId = organizationPojo.managerId;
+                link.organizationId = entity.id;
+                RestResult linkResult = employeeDomainService.create(link);
+                if (linkResult.getCode() != SUCCESS.code) {
+                    LOG.warn("create organization {} manager link failed: {}", entity.id, linkResult.getMessage());
+                }
+            }
+            entity.managerId = organizationPojo.managerId;
+            organizationEntityRepository.save(entity);
         }
 
+        OrganizationId result = new OrganizationId();
+        result.organizationId = entity.id;
         return RestResult.ok(result);
     }
 
@@ -608,84 +695,83 @@ public class ServiceImpl implements Service {
     public RestResult updateOrganization(OrganizationPojo organizationPojo) throws Exception {
         LOG.info("Service: updateOrganization, id: {}, name: {}", organizationPojo.id, organizationPojo.name);
         if (organizationPojo.id <= 0) {
-            LOG.warn("Update organization failed - invalid id: {}", organizationPojo.id);
             return RestResult.error(ERROR_INVALID_PARAMETER);
         }
         Optional<OrganizationEntity> optional = organizationEntityRepository.findById(organizationPojo.id);
         if (!optional.isPresent()) {
-            LOG.warn("Update organization failed - not exist: {}", organizationPojo.id);
             return RestResult.error(ERROR_NOT_EXIST);
         }
-
-        if (optional.get().parentId != organizationPojo.parentId) {
+        ScopeContext scope = scopeService.requireWritableAdmin();
+        if (!scope.canManageOrg(organizationPojo.id)) {
+            LOG.warn("update organization rejected: {} out of scope", organizationPojo.id);
+            return RestResult.error(ERROR_NO_RIGHT);
+        }
+        OrganizationEntity existing = optional.get();
+        if (existing.parentId != organizationPojo.parentId) {
             return RestResult.error(ERROR_CANNOT_MODIFY_OGR_PARENT);
         }
-
-        if (optional.get().groupId == null) {
+        if (existing.groupId == null) {
             if (organizationPojo.groupId != null) {
                 return RestResult.error(ERROR_UPDATE_ORG_ADD_GROUP);
             }
-        } else {
-            if (!optional.get().groupId.equals(organizationPojo.groupId)) {
-                return RestResult.error(ERROR_UPDATE_ORG_ADD_GROUP);
-            }
+        } else if (!existing.groupId.equals(organizationPojo.groupId)) {
+            return RestResult.error(ERROR_UPDATE_ORG_ADD_GROUP);
         }
 
         OrganizationEntity entity = convertOrganization(organizationPojo);
-        entity.createDt = optional.get().createDt;
+        entity.parentId = existing.parentId;
+        entity.companyId = existing.companyId;
+        entity.orgType = existing.orgType;
+        if (entity.status != OrganizationEntity.STATUS_NORMAL && entity.status != OrganizationEntity.STATUS_DISABLED) {
+            entity.status = existing.status;
+        }
+        entity.createDt = existing.createDt;
         entity.updateDt = System.currentTimeMillis();
-
-        String orgManagerId = optional.get().managerId;
-
+        String orgManagerId = existing.managerId;
         organizationEntityRepository.save(entity);
-        LOG.info("Organization updated successfully, id: {}", entity.id);
+        organizationTreeCache.invalidate();
+        touchOrganizationVersion();
 
-        if (!isEqual(entity.managerId, orgManagerId)) {
-            // 将新部门 manager 加入部门
-            RelationshipID relationshipID = new RelationshipID();
-            relationshipID.employeeId = entity.managerId;
-            relationshipID.organizationId = entity.id;
-            Optional<RelationshipEntity> byId = relationshipEntityRepository.findById(relationshipID);
-            if (!byId.isPresent()) {
-                addEmployeeToOrganization(entity, entity.managerId);
+        // 新领导必须是该部门员工
+        if (!isEqual(entity.managerId, orgManagerId) && !StringUtils.isNullOrEmpty(entity.managerId)
+                && !isDepartmentMember(entity.managerId, entity.id)) {
+            EmployeePojo link = new EmployeePojo();
+            link.employeeId = entity.managerId;
+            link.organizationId = entity.id;
+            RestResult linkResult = employeeDomainService.create(link);
+            if (linkResult.getCode() != SUCCESS.code) {
+                return linkResult;
             }
         }
 
         if (!StringUtils.isNullOrEmpty(entity.groupId)) {
-            //检查部门经理有没有变更，如果变更，需要更新群主
-            if (!isEqual(entity.managerId, optional.get().managerId)) {
+            if (!isEqual(entity.managerId, orgManagerId)) {
                 try {
                     String groupOwner = StringUtils.isNullOrEmpty(entity.managerId) ? mAdminId : entity.managerId;
                     GroupAdmin.transferGroup(mAdminId, entity.groupId, groupOwner, null, null);
                 } catch (Exception e) {
-                    LOG.error("Failed to transfer group owner, groupId: {}, newOwner: {}, error: {}", entity.groupId, entity.managerId, e.getMessage(), e);
+                    LOG.error("Failed to transfer group owner, groupId: {}, newOwner: {}", entity.groupId, entity.managerId, e);
                     throw new IMServerException();
                 }
             }
-
-            //检查部门名称是否变化，如果变化更新群组名称
-            if (!isEqual(entity.name, optional.get().name)) {
+            if (!isEqual(entity.name, existing.name)) {
                 try {
                     GroupAdmin.modifyGroupInfo(mAdminId, entity.groupId, ProtoConstants.ModifyGroupInfoType.Modify_Group_Name, entity.name, null, null);
                 } catch (Exception e) {
-                    LOG.error("Failed to modify group name, groupId: {}, name: {}, error: {}", entity.groupId, entity.name, e.getMessage(), e);
+                    LOG.error("Failed to modify group name, groupId: {}", entity.groupId, e);
                     throw new IMServerException();
                 }
             }
-
-            //检查部门头像是否变化，如果变化更新部门头像
-            if (!isEqual(entity.portraitUrl, optional.get().portraitUrl)) {
+            if (!isEqual(entity.portraitUrl, existing.portraitUrl)) {
                 try {
                     GroupAdmin.modifyGroupInfo(mAdminId, entity.groupId, ProtoConstants.ModifyGroupInfoType.Modify_Group_Portrait, entity.portraitUrl, null, null);
                 } catch (Exception e) {
-                    LOG.error("Failed to modify group portrait, groupId: {}, error: {}", entity.groupId, e.getMessage(), e);
+                    LOG.error("Failed to modify group portrait, groupId: {}", entity.groupId, e);
                     throw new IMServerException();
                 }
             }
         }
-
         updateOrganizationMemberCount(entity.id);
-
         return RestResult.ok(null);
     }
 
@@ -693,49 +779,44 @@ public class ServiceImpl implements Service {
     public RestResult setOrganizationManager(int id, String managerId) throws Exception {
         LOG.info("Service: setOrganizationManager, id: {}, managerId: {}", id, managerId);
         if (id <= 0) {
-            LOG.warn("Set organization manager failed - invalid id: {}", id);
             return RestResult.error(ERROR_INVALID_PARAMETER);
         }
         Optional<OrganizationEntity> optional = organizationEntityRepository.findById(id);
         if (!optional.isPresent()) {
-            LOG.warn("Set organization manager failed - not exist: {}", id);
             return RestResult.error(ERROR_NOT_EXIST);
         }
-
+        ScopeContext scope = scopeService.requireWritableAdmin();
+        if (!scope.canManageOrg(id)) {
+            return RestResult.error(ERROR_NO_RIGHT);
+        }
         OrganizationEntity entity = optional.get();
         String orgManagerId = entity.managerId;
-
         if (isEqual(entity.managerId, managerId)) {
             return RestResult.ok(null);
         }
-
+        // 部门领导必须属于该部门：不是成员时先关联（受范围校验保护）
+        if (!StringUtils.isNullOrEmpty(managerId) && !isDepartmentMember(managerId, id)) {
+            EmployeePojo link = new EmployeePojo();
+            link.employeeId = managerId;
+            link.organizationId = id;
+            RestResult linkResult = employeeDomainService.create(link);
+            if (linkResult.getCode() != SUCCESS.code) {
+                return linkResult;
+            }
+        }
         entity.managerId = managerId;
         entity.updateDt = System.currentTimeMillis();
         organizationEntityRepository.save(entity);
-        LOG.info("Organization manager set successfully, id: {}, managerId: {}", entity.id, managerId);
-
-        if (!StringUtils.isNullOrEmpty(managerId)) {
-            RelationshipID relationshipID = new RelationshipID();
-            relationshipID.employeeId = managerId;
-            relationshipID.organizationId = entity.id;
-            Optional<RelationshipEntity> byId = relationshipEntityRepository.findById(relationshipID);
-            if (!byId.isPresent()) {
-                addEmployeeToOrganization(entity, managerId);
-            }
-        }
-
         if (!StringUtils.isNullOrEmpty(entity.groupId)) {
             try {
                 String groupOwner = StringUtils.isNullOrEmpty(managerId) ? mAdminId : managerId;
                 GroupAdmin.transferGroup(mAdminId, entity.groupId, groupOwner, null, null);
             } catch (Exception e) {
-                LOG.error("Failed to transfer group owner, groupId: {}, newOwner: {}, error: {}", entity.groupId, managerId, e.getMessage(), e);
+                LOG.error("Failed to transfer group owner, groupId: {}, newOwner: {}", entity.groupId, managerId, e);
                 throw new IMServerException();
             }
         }
-
         updateOrganizationMemberCount(entity.id);
-
         return RestResult.ok(null);
     }
 
@@ -758,6 +839,29 @@ public class ServiceImpl implements Service {
             return RestResult.error(ERROR_NOT_EXIST);
         }
         OrganizationEntity entity = optional.get();
+        ScopeContext moveScope = scopeService.requireWritableAdmin();
+        if (!moveScope.canManageOrg(id)) {
+            LOG.warn("Move organization rejected - source out of scope: {}", id);
+            return RestResult.error(ERROR_NO_RIGHT);
+        }
+        if (newParentId > 0) {
+            Optional<OrganizationEntity> newParentOptional = organizationEntityRepository.findById(newParentId);
+            if (!newParentOptional.isPresent()) {
+                return RestResult.error(ERROR_PARENT_NOT_EXIST);
+            }
+            if (!moveScope.canManageOrg(newParentId)) {
+                LOG.warn("Move organization rejected - target parent out of scope: {}", newParentId);
+                return RestResult.error(ERROR_NO_RIGHT);
+            }
+            int sourceCompany = organizationTreeCache.companyOf(id);
+            int targetCompany = organizationTreeCache.companyOf(newParentId);
+            if (sourceCompany != targetCompany) {
+                User operator = scopeService.currentAdmin();
+                if (operator == null || !operator.isSuperAdmin()) {
+                    return RestResult.result(ERROR_INVALID_PARAMETER, "部门不能跨公司移动");
+                }
+            }
+        }
 
         if (entity.parentId == newParentId) {
             return RestResult.ok(null);
@@ -865,6 +969,8 @@ public class ServiceImpl implements Service {
             parentOrgId = organizationEntity.id;
         }
 
+        organizationTreeCache.invalidate();
+        touchOrganizationVersion();
         LOG.info("Organization moved successfully, id: {}, newParentId: {}", id, newParentId);
         return RestResult.ok(null);
     }
@@ -918,7 +1024,12 @@ public class ServiceImpl implements Service {
             LOG.warn("Query organization failed - not exist: {}", id);
             return RestResult.error(ERROR_NOT_EXIST);
         }
-        return RestResult.ok(convertOrganization(optional.get()));
+        ReadScope scope = scopeService.resolveReadScope();
+        if (!scope.canViewOrg(id)) {
+            LOG.warn("Query organization denied - out of scope: {}", id);
+            return RestResult.error(ERROR_NO_RIGHT);
+        }
+        return RestResult.ok(convertOrganizationForScope(optional.get(), scope));
     }
 
     @Override
@@ -927,54 +1038,78 @@ public class ServiceImpl implements Service {
         if (!optional.isPresent()) {
             return RestResult.error(ERROR_NOT_EXIST);
         }
+        ReadScope scope = scopeService.resolveReadScope();
+        if (!scope.canViewOrg(id)) {
+            LOG.warn("Query organization detail denied - out of scope: {}", id);
+            return RestResult.error(ERROR_NO_RIGHT);
+        }
         OrganizationWithChildren result = new OrganizationWithChildren();
-        result.organization = convertOrganization(optional.get());
+        result.organization = convertOrganizationForScope(optional.get(), scope);
         result.subOrganizations = new ArrayList<>();
+        result.employees = new ArrayList<>();
+        if (result.organization.navOnly) {
+            // 祖先导航节点：只返回基础导航信息，不返回人员/下级业务数据
+            return RestResult.ok(result);
+        }
         List<OrganizationEntity> subOrganizations = organizationEntityRepository.findAllByParentId(id);
         if (subOrganizations != null && !subOrganizations.isEmpty()) {
             List<Integer> subIds = subOrganizations.stream().map(o -> o.id).collect(Collectors.toList());
             List<Integer> hasChildrenIds = organizationEntityRepository.findParentIdsWithChildren(subIds);
             Set<Integer> hasChildrenSet = new HashSet<>(hasChildrenIds);
-            subOrganizations.forEach(organizationEntity -> {
-                OrganizationPojo pojo = convertOrganization(organizationEntity);
+            for (OrganizationEntity organizationEntity : subOrganizations) {
+                if (!scope.canViewOrg(organizationEntity.id)) {
+                    continue;
+                }
+                OrganizationPojo pojo = convertOrganizationForScope(organizationEntity, scope);
                 pojo.hasChildren = hasChildrenSet.contains(organizationEntity.id);
                 result.subOrganizations.add(pojo);
-            });
+            }
         }
-        result.employees = new ArrayList<>();
-        List<EmployeeEntity> employees = employeeEntityRepository.findByOrganizationId(id);
-        if (employees != null && !employees.isEmpty()) {
-            Set<String> executiveIds = executiveIds();
-            employees.forEach(employeeEntity -> {
-                if (employeeEntity.employeeId.equals(result.organization.managerId)) {
-                    result.employees.add(0, convertEmployee(employeeEntity, executiveIds));
-                } else {
-                    result.employees.add(convertEmployee(employeeEntity, executiveIds));
+        if (scope.canReadOrgMembers(id)) {
+            List<EmployeeEntity> employees = employeeEntityRepository.findByOrganizationId(id);
+            if (employees != null && !employees.isEmpty()) {
+                List<EmployeePojo> assembled = employeeViewAssembler.assemble(employees, scope, null);
+                String managerId = optional.get().managerId;
+                for (EmployeePojo pojo : assembled) {
+                    if (pojo.employeeId != null && pojo.employeeId.equals(managerId)) {
+                        result.employees.add(0, pojo);
+                    } else {
+                        result.employees.add(pojo);
+                    }
                 }
-            });
+            }
         }
         return RestResult.ok(result);
     }
 
     @Override
     public RestResult queryListOrganization(List<Integer> ids) {
+        ReadScope scope = scopeService.resolveReadScope();
         Iterable<OrganizationEntity> entities = organizationEntityRepository.findAllById(ids);
         List<OrganizationPojo> list = new ArrayList<>();
-        entities.forEach(organizationEntity -> list.add(convertOrganization(organizationEntity)));
-
+        for (OrganizationEntity organizationEntity : entities) {
+            if (!scope.canViewOrg(organizationEntity.id)) {
+                continue;
+            }
+            list.add(convertOrganizationForScope(organizationEntity, scope));
+        }
         return RestResult.ok(list);
     }
 
     @Override
     public RestResult queryRootOrganization() {
+        ReadScope scope = scopeService.resolveReadScope();
         List<OrganizationEntity> entities = organizationEntityRepository.findRootEntity();
-        if (!entities.isEmpty()) {
-            List<Integer> ids = entities.stream().map(e -> e.id).collect(Collectors.toList());
-            List<Integer> hasChildrenIds = organizationEntityRepository.findParentIdsWithChildren(ids);
-            Set<Integer> hasChildrenSet = new HashSet<>(hasChildrenIds);
-            entities.forEach(e -> e.hasChildren = hasChildrenSet.contains(e.id));
+        List<OrganizationPojo> result = new ArrayList<>();
+        for (OrganizationEntity entity : entities) {
+            if (!scope.canViewOrg(entity.id)) {
+                continue;
+            }
+            OrganizationPojo pojo = convertOrganizationForScope(entity, scope);
+            pojo.hasChildren = !organizationEntityRepository.findAllByParentId(entity.id).isEmpty();
+            result.add(pojo);
         }
-        return RestResult.ok(entities);
+        return RestResult.ok(result);
     }
 
     @Override
@@ -985,27 +1120,55 @@ public class ServiceImpl implements Service {
         if (count <= 0) {
             count = 20;
         }
-
+        ReadScope scope = scopeService.resolveReadScope();
         Pageable pageable = PageRequest.of(page, count);
-        Page<OrganizationEntity> entityPage = organizationEntityRepository.searchEntity(keyword, pageable);
+        Page<OrganizationEntity> entityPage;
+        if (scope.isAll()) {
+            entityPage = organizationEntityRepository.searchEntity(keyword, pageable);
+        } else {
+            Set<Integer> orgIds = scope.queryOrgIds();
+            if (orgIds == null || orgIds.isEmpty()) {
+                PageResponse<OrganizationPojo> empty = new PageResponse<>();
+                empty.totalCount = 0;
+                empty.totalPages = 0;
+                empty.currentPage = page;
+                empty.contents = new ArrayList<>();
+                return RestResult.ok(empty);
+            }
+            entityPage = organizationEntityRepository.searchEntityInOrganizations(keyword, orgIds, pageable);
+        }
         PageResponse<OrganizationPojo> response = new PageResponse<>();
         response.totalCount = (int) entityPage.getTotalElements();
         response.totalPages = entityPage.getTotalPages();
         response.currentPage = page;
         response.contents = new ArrayList<>();
-        entityPage.getContent().forEach(organizationEntity -> response.contents.add(convertOrganization(organizationEntity)));
+        entityPage.getContent().forEach(organizationEntity -> response.contents.add(convertOrganizationForScope(organizationEntity, scope)));
         return RestResult.ok(response);
     }
 
     @Override
     public RestResult organizationEmployees(int id) {
+        ReadScope scope = scopeService.resolveReadScope();
+        if (!scope.canReadOrgMembers(id)) {
+            return RestResult.error(ERROR_NO_RIGHT);
+        }
         List<String> employees = relationshipEntityRepository.getOrganizationMembers(id);
         return RestResult.ok(employees);
     }
 
     @Override
     public RestResult organizationBatchEmployees(List<Integer> ids) {
-        List<String> employees = relationshipEntityRepository.getOrganizationBatchMembers(ids);
+        ReadScope scope = scopeService.resolveReadScope();
+        List<Integer> readable = new ArrayList<>();
+        for (Integer id : ids) {
+            if (id != null && scope.canReadOrgMembers(id)) {
+                readable.add(id);
+            }
+        }
+        if (readable.isEmpty()) {
+            return RestResult.ok(new ArrayList<String>());
+        }
+        List<String> employees = relationshipEntityRepository.getOrganizationBatchMembers(readable);
         return RestResult.ok(employees);
     }
 
@@ -1076,8 +1239,21 @@ public class ServiceImpl implements Service {
             LOG.warn("today usage rejected - invalid organizationId: {}", organizationId);
             return RestResult.error(ERROR_INVALID_PARAMETER);
         }
-        // 普通员工只能看自己所在部门（含子部门）的使用情况；管理员可以看全部。
-        // 否则任何登录用户都能遍历 organizationId 拿到全公司的姓名、手机号、登录 IP。
+        // 管理员：必须是可管理组织（祖先导航节点不可看使用情况）
+        ScopeContext adminScope = adminScopeOrNull();
+        if (adminScope != null) {
+            if (!adminScope.canManageOrg(organizationId)) {
+                LOG.warn("today usage rejected - organization {} out of admin scope", organizationId);
+                return RestResult.error(ERROR_NO_RIGHT);
+            }
+            return null;
+        }
+        // 客户端：可见性 + 必须是该部门（含子部门）成员
+        ReadScope readScope = scopeService.resolveReadScope();
+        if (!readScope.canReadOrgMembers(organizationId)) {
+            LOG.warn("today usage rejected - organization {} not visible to client", organizationId);
+            return RestResult.error(ERROR_NO_RIGHT);
+        }
         Subject subject = SecurityUtils.getSubject();
         if (!subject.isPermitted("user:admin")) {
             String uid = (String) subject.getPrincipal();
@@ -1285,75 +1461,53 @@ public class ServiceImpl implements Service {
             LOG.warn("Delete organization failed - not exist: {}", id);
             return RestResult.error(ERROR_NOT_EXIST);
         }
-        OrganizationEntity organization = optional.get();
-
-        // 1. 有下级部门时不允许删除（必须先处理下级部门）
+        ScopeContext scope = scopeService.requireWritableAdmin();
+        if (!scope.canManageOrg(id)) {
+            return RestResult.error(ERROR_NO_RIGHT);
+        }
         List<OrganizationEntity> subEntities = organizationEntityRepository.findAllByParentId(id);
         if (!subEntities.isEmpty()) {
             LOG.warn("Delete organization failed - has children: {}", id);
             return RestResult.error(ERROR_OGR_CHILD_NOT_EMPTY);
         }
-
-        // 2. 直属员工处理：公司（根节点）有员工直接拒绝；普通部门把员工安全上移到父部门
-        List<EmployeeEntity> employees = employeeEntityRepository.findByOrganizationId(id);
-        int movedToParent = 0;
-        int keptOtherDepartments = 0;
-        if (organization.parentId == 0) {
-            if (!employees.isEmpty()) {
-                LOG.warn("Delete company rejected - has {} employees: {}", employees.size(), id);
-                return RestResult.result(ERROR_ORGANIZATION_HAS_EMPLOYEES,
-                        "公司「" + organization.name + "」下还有 " + employees.size()
-                                + " 名员工，不能删除；请先移出、调岗或删除员工");
+        List<String> members = relationshipEntityRepository.getOrganizationMembers(id);
+        boolean companyNode = organizationEntityRepository.findById(id).get().parentId == 0;
+        if (companyNode) {
+            User operator = scopeService.currentAdmin();
+            if (operator == null || !operator.isSuperAdmin()) {
+                return RestResult.error(ERROR_NO_RIGHT);
             }
-        } else {
-            for (EmployeeEntity employee : employees) {
-                List<Integer> remainingDepartments = new ArrayList<>();
-                for (RelationshipEntity relationship : relationshipEntityRepository.getEmployeeRelationships(employee.employeeId)) {
-                    if (!relationship.bottom || relationship.organizationId == id) {
-                        continue;
-                    }
-                    if (organizationEntityRepository.findById(relationship.organizationId).isPresent()) {
-                        remainingDepartments.add(relationship.organizationId);
-                    }
-                }
-                // 员工只属于被删部门时，移动到父部门；否则只移除该部门关系，保留其它部门任职
-                if (remainingDepartments.isEmpty()) {
-                    remainingDepartments.add(organization.parentId);
-                    movedToParent++;
-                } else {
-                    keptOtherDepartments++;
-                }
-                RelationshipSync sync = rebuildEmployeeRelationships(employee.employeeId, remainingDepartments);
-                syncEmployeeGroups(employee.employeeId, sync);
-                Optional<EmployeeEntity> current = employeeEntityRepository.findById(employee.employeeId);
-                if (current.isPresent()) {
-                    EmployeeEntity entity = current.get();
-                    entity.organizationId = remainingDepartments.get(0);
-                    entity.updateDt = System.currentTimeMillis();
-                    employeeEntityRepository.save(entity);
+            if (!members.isEmpty()) {
+                return RestResult.error(ERROR_OGR_CHILD_NOT_EMPTY);
+            }
+            if (!adminScopeRepository.findByOrganizationId(id).isEmpty()) {
+                return RestResult.result(ERROR_DATA_CONFLICT, "公司仍被管理员授权引用，请先收回授权");
+            }
+        } else if (!members.isEmpty()) {
+            if (!scope.isPlatformAdmin()) {
+                // 部门里还有人时，普通管理员必须先移出/调动，不能直接删
+                return RestResult.result(ERROR_OGR_CHILD_NOT_EMPTY, "部门下还有成员，请先移出或调动");
+            }
+            for (String employeeId : new ArrayList<>(members)) {
+                RestResult removed = employeeDomainService.removeFromDepartment(employeeId, id);
+                if (removed.getCode() != SUCCESS.code) {
+                    return removed;
                 }
             }
         }
-
-        // 3. 解散部门群
-        if (!StringUtils.isNullOrEmpty(organization.groupId)) {
+        if (!StringUtils.isNullOrEmpty(optional.get().groupId)) {
             try {
-                GroupAdmin.dismissGroup(mAdminId, organization.groupId, null, null);
+                GroupAdmin.dismissGroup(mAdminId, optional.get().groupId, null, null);
             } catch (Exception e) {
-                LOG.error("Dismiss group failed, groupId: {}, error: {}", organization.groupId, e.getMessage(), e);
+                LOG.error("Dismiss group failed, groupId: {}", optional.get().groupId, e);
                 throw new IMServerException();
             }
         }
-
-        // 4. 删除组织，并做一次悬挂关系兜底清理
         organizationEntityRepository.deleteById(id);
-        cleanupDanglingRelationships();
-        LOG.info("Organization deleted successfully, id: {}, movedToParent: {}, keptOtherDepartments: {}",
-                id, movedToParent, keptOtherDepartments);
-        Map<String, Object> result = new HashMap<>();
-        result.put("movedToParent", movedToParent);
-        result.put("keptOtherDepartments", keptOtherDepartments);
-        return RestResult.ok(result);
+        organizationTreeCache.invalidate();
+        touchOrganizationVersion();
+        LOG.info("Organization deleted successfully, id: {}", id);
+        return RestResult.ok(null);
     }
 
     @Override
@@ -1365,6 +1519,10 @@ public class ServiceImpl implements Service {
             return RestResult.error(ERROR_NOT_EXIST);
         }
         OrganizationEntity entity = optional.get();
+        scopeService.requireManageOrg(entity.id);
+        if (entity.status != OrganizationEntity.STATUS_NORMAL) {
+            return RestResult.error(ERROR_ORGANIZATION_DISABLED);
+        }
         if (!StringUtils.isNullOrEmpty(entity.groupId)) {
             LOG.warn("Create organization group failed - already has group: {}", id);
             return RestResult.error(ERROR_ALREADY_EXIST);
@@ -1421,6 +1579,10 @@ public class ServiceImpl implements Service {
             return RestResult.error(ERROR_NOT_EXIST);
         }
         OrganizationEntity entity = optional.get();
+        scopeService.requireManageOrg(entity.id);
+        if (entity.status != OrganizationEntity.STATUS_NORMAL) {
+            return RestResult.error(ERROR_ORGANIZATION_DISABLED);
+        }
         if (StringUtils.isNullOrEmpty(entity.groupId)) {
             return RestResult.error(ERROR_NOT_EXIST);
         }
@@ -1446,6 +1608,10 @@ public class ServiceImpl implements Service {
             return RestResult.error(ERROR_NOT_EXIST);
         }
         OrganizationEntity entity = optional.get();
+        scopeService.requireManageOrg(entity.id);
+        if (entity.status != OrganizationEntity.STATUS_NORMAL) {
+            return RestResult.error(ERROR_ORGANIZATION_DISABLED);
+        }
         if (StringUtils.isNullOrEmpty(entity.groupId)) {
             return RestResult.error(ERROR_NOT_EXIST);
         }
@@ -1610,328 +1776,17 @@ public class ServiceImpl implements Service {
 
     @Override
     public RestResult createEmployee(EmployeePojo employeePojo) throws Exception {
-        LOG.info("Service: createEmployee, employeeId: {}, name: {}, organizationId: {}", employeePojo.employeeId, employeePojo.name, employeePojo.organizationId);
-        //添加员工必须拥有组织
-        if (employeePojo.organizationId <= 0) {
-            LOG.warn("Create employee failed - invalid organizationId: {}", employeePojo.organizationId);
-            return RestResult.error(ERROR_INVALID_PARAMETER);
-        }
-
-        //检查组织是否存在
-        Optional<OrganizationEntity> optional = organizationEntityRepository.findById(employeePojo.organizationId);
-        if (!optional.isPresent()) {
-            LOG.warn("Create employee failed - organization not exist: {}", employeePojo.organizationId);
-            return RestResult.error(ERROR_ORGANIZATION_NOT_EXIST);
-        }
-
-        //检查员工是否存在
-        if (!StringUtils.isNullOrEmpty(employeePojo.employeeId)) {
-            Optional<EmployeeEntity> optionalEmployee = employeeEntityRepository.findById(employeePojo.employeeId);
-            if (optionalEmployee.isPresent()) {
-                LOG.warn("Create employee failed - already exist: {}", employeePojo.employeeId);
-                return RestResult.error(ERROR_ALREADY_EXIST);
-            }
-        }
-
-        InputOutputUserInfo inputOutputUserInfo = new InputOutputUserInfo();
-        inputOutputUserInfo.setUserId(employeePojo.employeeId);
-        inputOutputUserInfo.setDisplayName(employeePojo.name);
-        inputOutputUserInfo.setGender(employeePojo.gender);
-        inputOutputUserInfo.setPortrait(employeePojo.portraitUrl);
-        if (syncUserMobile) {
-            inputOutputUserInfo.setMobile(employeePojo.mobile);
-        }
-        inputOutputUserInfo.setEmail(employeePojo.email);
-
-        try {
-            boolean needCreateUserInImServer;
-            if (!StringUtils.isNullOrEmpty(employeePojo.employeeId)) {
-                IMResult<InputOutputUserInfo> outputUserInfoIMResult = retryImCall(() -> UserAdmin.getUserByUserId(employeePojo.employeeId), "getUserByUserId");
-                if (outputUserInfoIMResult.getErrorCode() == ErrorCode.ERROR_CODE_SUCCESS) {
-                    needCreateUserInImServer = false;
-                    inputOutputUserInfo.setName(outputUserInfoIMResult.getResult().getName());
-                } else if (outputUserInfoIMResult.getErrorCode() == ErrorCode.ERROR_CODE_NOT_EXIST) {
-                    if (syncUserMobile && !StringUtils.isNullOrEmpty(employeePojo.mobile)) {
-                        IMResult<InputOutputUserInfo> mobileUserResult = retryImCall(() -> UserAdmin.getUserByMobile(employeePojo.mobile), "getUserByMobile");
-                        if (mobileUserResult.getErrorCode() == ErrorCode.ERROR_CODE_SUCCESS) {
-                            LOG.warn("Create employee failed - employeeId not exist but mobile already used by another user: employeeId={}, mobile={}, existingUserId={}",
-                                employeePojo.employeeId, employeePojo.mobile, mobileUserResult.getResult().getUserId());
-                            return RestResult.result(ERROR_SERVER_ERROR, "用户ID不存在，但手机号已被其他用户使用");
-                        } else if (mobileUserResult.getErrorCode() != ErrorCode.ERROR_CODE_NOT_EXIST) {
-                            throw new IMServerException();
-                        }
-                    }
-                    needCreateUserInImServer = true;
-                } else {
-                    throw new IMServerException();
-                }
-            } else {
-                if (syncUserMobile && !StringUtils.isNullOrEmpty(employeePojo.mobile)) {
-                    IMResult<InputOutputUserInfo> outputUserInfoIMResult = retryImCall(() -> UserAdmin.getUserByMobile(employeePojo.mobile), "getUserByMobile");
-                    if (outputUserInfoIMResult.getErrorCode() == ErrorCode.ERROR_CODE_SUCCESS) {
-                        employeePojo.employeeId = outputUserInfoIMResult.result.getUserId();
-                        inputOutputUserInfo.setName(outputUserInfoIMResult.getResult().getName());
-                        inputOutputUserInfo.setUserId(employeePojo.employeeId);
-                        needCreateUserInImServer = false;
-                    } else if (outputUserInfoIMResult.getErrorCode() == ErrorCode.ERROR_CODE_NOT_EXIST) {
-                        needCreateUserInImServer = true;
-                    } else {
-                        throw new IMServerException();
-                    }
-                } else {
-                    needCreateUserInImServer = true;
-                }
-            }
-
-            if (needCreateUserInImServer) {
-                inputOutputUserInfo.setName(UUID.randomUUID().toString());
-                IMResult<OutputCreateUser> outputCreateUserIMResult = retryImCall(() -> UserAdmin.createUser(inputOutputUserInfo), "createUser");
-                if (outputCreateUserIMResult.getErrorCode() != ErrorCode.ERROR_CODE_SUCCESS) {
-                    throw new IMServerException();
-                }
-                employeePojo.employeeId = outputCreateUserIMResult.result.getUserId();
-            } else {
-                //用户已经存在，同步用户信息
-                int mask = ProtoConstants.UpdateUserInfoMask.Update_User_DisplayName
-                    | ProtoConstants.UpdateUserInfoMask.Update_User_Gender
-                    | ProtoConstants.UpdateUserInfoMask.Update_User_Portrait
-                    | ProtoConstants.UpdateUserInfoMask.Update_User_Email;
-                if (syncUserMobile) {
-                    mask |= ProtoConstants.UpdateUserInfoMask.Update_User_Mobile;
-                }
-                final int updateMask = mask;
-                IMResult<Void> updateResult = retryImCall(() -> UserAdmin.updateUserInfo(inputOutputUserInfo, updateMask), "updateUserInfo");
-                if (updateResult.getErrorCode() != ErrorCode.ERROR_CODE_SUCCESS) {
-                    throw new IMServerException();
-                }
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-            throw new IMServerException();
-        }
-
-        //保存员工信息
-        EmployeeEntity entity = convertEmployee(employeePojo);
-        entity.createDt = System.currentTimeMillis();
-        entity.updateDt = entity.createDt;
-        employeeEntityRepository.save(entity);
-        LOG.info("Employee created successfully, employeeId: {}, name: {}", employeePojo.employeeId, employeePojo.name);
-
-        addEmployeeToOrganization(optional.get(), employeePojo.employeeId);
-
-        // 如果有密码，保存到第二个数据源
-        if (!StringUtils.isNullOrEmpty(employeePojo.password)) {
-            saveUserPassword(employeePojo.employeeId, employeePojo.password);
-        }
-
-        CreateEmployeeResult createEmployeeResult = new CreateEmployeeResult();
-        createEmployeeResult.employeeId = employeePojo.employeeId;
-        return RestResult.ok(createEmployeeResult);
+        return employeeDomainService.create(employeePojo);
     }
 
     @Override
-    public RestResult updateEmployee(EmployeePojo employeePojo) throws IMServerException {
-        LOG.info("Service: updateEmployee, employeeId: {}, name: {}", employeePojo.employeeId, employeePojo.name);
-        EmployeeEntity entity = convertEmployee(employeePojo);
-        if (StringUtils.isNullOrEmpty(entity.employeeId)) {
-            LOG.warn("Update employee failed - empty employeeId");
-            return RestResult.error(ERROR_INVALID_PARAMETER);
-        }
-
-        Optional<EmployeeEntity> optionalEmployee = employeeEntityRepository.findById(entity.employeeId);
-        if (!optionalEmployee.isPresent()) {
-            LOG.warn("Update employee failed - not exist: {}", entity.employeeId);
-            return RestResult.error(ERROR_NOT_EXIST);
-        }
-
-        if (entity.organizationId != optionalEmployee.get().organizationId) {
-            return RestResult.error(ERROR_CANNOT_MODIFY_EMP_PARENT);
-        }
-
-        try {
-            IMResult<InputOutputUserInfo> outputUserInfoIMResult = UserAdmin.getUserByUserId(employeePojo.employeeId);
-            if (outputUserInfoIMResult.getErrorCode() != ErrorCode.ERROR_CODE_SUCCESS) {
-                throw new IMServerException();
-            }
-            InputOutputUserInfo inputOutputUserInfo = new InputOutputUserInfo();
-            inputOutputUserInfo.setUserId(employeePojo.employeeId);
-            int flag = 0;
-            if (!isEqual(employeePojo.name, outputUserInfoIMResult.result.getDisplayName())) {
-                inputOutputUserInfo.setDisplayName(employeePojo.name);
-                flag |= ProtoConstants.UpdateUserInfoMask.Update_User_DisplayName;
-            }
-            if (syncUserMobile && !isEqual(employeePojo.mobile, outputUserInfoIMResult.result.getMobile())) {
-                inputOutputUserInfo.setMobile(employeePojo.mobile);
-                flag |= ProtoConstants.UpdateUserInfoMask.Update_User_Mobile;
-            }
-            if (!isEqual(employeePojo.portraitUrl, outputUserInfoIMResult.result.getPortrait())) {
-                inputOutputUserInfo.setPortrait(employeePojo.portraitUrl);
-                flag |= ProtoConstants.UpdateUserInfoMask.Update_User_Portrait;
-            }
-            if (employeePojo.gender != outputUserInfoIMResult.result.getGender()) {
-                inputOutputUserInfo.setGender(employeePojo.gender);
-                flag |= ProtoConstants.UpdateUserInfoMask.Update_User_Gender;
-            }
-            if (!isEqual(employeePojo.email, outputUserInfoIMResult.result.getEmail())) {
-                inputOutputUserInfo.setEmail(employeePojo.email);
-                flag |= ProtoConstants.UpdateUserInfoMask.Update_User_Email;
-            }
-
-            if(flag > 0) {
-                IMResult<Void> voidIMResult = UserAdmin.updateUserInfo(inputOutputUserInfo, flag);
-                if (voidIMResult.getErrorCode() != ErrorCode.ERROR_CODE_SUCCESS) {
-                    throw new IMServerException();
-                }
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-            throw new IMServerException();
-        }
-
-        entity.createDt = optionalEmployee.get().createDt;
-        entity.updateDt = System.currentTimeMillis();
-        employeeEntityRepository.save(entity);
-        LOG.info("Employee updated successfully, employeeId: {}", entity.employeeId);
-        return RestResult.ok(null);
+    public RestResult updateEmployee(EmployeePojo employeePojo) throws Exception {
+        return employeeDomainService.update(employeePojo);
     }
 
     @Override
     public RestResult moveEmployee(String employeeId, List<Integer> organizations) throws Exception {
-        LOG.info("Service: moveEmployee, employeeId: {}, organizations: {}", employeeId, organizations);
-        //检查参数有效性
-        if (StringUtils.isNullOrEmpty(employeeId) || organizations == null || organizations.isEmpty()) {
-            LOG.warn("Move employee failed - invalid parameters");
-            return RestResult.error(ERROR_INVALID_PARAMETER);
-        }
-
-        //检查员工是否存在
-        Optional<EmployeeEntity> optionalEmployee = employeeEntityRepository.findById(employeeId);
-        if (!optionalEmployee.isPresent()) {
-            LOG.warn("Move employee failed - not exist: {}", employeeId);
-            return RestResult.error(ERROR_NOT_EXIST);
-        }
-
-        //获取移动之前的所有关系
-        List<RelationshipEntity> previousRelationshipEntitys = relationshipEntityRepository.getEmployeeRelationships(employeeId);
-
-        //获取移动之前的所属组织ID
-        Set<Integer> previousOrganizationIds = new HashSet<>();
-        previousRelationshipEntitys.forEach(entity -> previousOrganizationIds.add(entity.organizationId));
-
-        //计算移动之后的所有关系
-        List<RelationshipEntity> afterRelationshipEntitys = new ArrayList<>();
-        for (Integer orgId : organizations) {
-            List<OrganizationEntity> ancestors = getAncestorOrganization(orgId);
-            int parentOrgId = 0;
-            for (int i = 0; i < ancestors.size(); i++) {
-                OrganizationEntity ancestor = ancestors.get(i);
-                RelationshipEntity relationshipEntity = new RelationshipEntity();
-                relationshipEntity.employeeId = employeeId;
-                relationshipEntity.organizationId = ancestor.id;
-                relationshipEntity.depth = i;
-                relationshipEntity.parentOrganizationId = parentOrgId;
-                relationshipEntity.bottom = false;
-                parentOrgId = ancestor.id;
-                boolean duplicated = false;
-                for (RelationshipEntity existEntity : afterRelationshipEntitys) {
-                    if (existEntity.organizationId == relationshipEntity.organizationId && existEntity.depth == relationshipEntity.depth && existEntity.bottom == relationshipEntity.bottom) {
-                        duplicated = true;
-                        break;
-                    }
-                }
-                if (!duplicated) {
-                    afterRelationshipEntitys.add(relationshipEntity);
-                }
-            }
-            OrganizationEntity parentEntity = organizationEntityRepository.findById(orgId).get();
-            RelationshipEntity relationshipEntity = new RelationshipEntity();
-            relationshipEntity.employeeId = employeeId;
-            relationshipEntity.organizationId = parentEntity.id;
-            relationshipEntity.depth = ancestors.size();
-            relationshipEntity.bottom = true;
-            relationshipEntity.parentOrganizationId = parentOrgId;
-            afterRelationshipEntitys.add(relationshipEntity);
-        }
-
-        //计算移动之后的所属组织ID
-        Set<Integer> afterOrganizationIds = new HashSet<>();
-        afterRelationshipEntitys.forEach(entity -> afterOrganizationIds.add(entity.organizationId));
-
-        //计算关系的差值
-        List<RelationshipEntity> tobeRemoveRelationshipEntitys = new ArrayList<>();
-        previousRelationshipEntitys.forEach(entity -> {
-            boolean keepRelationship = false;
-            for (RelationshipEntity relationshipEntity : afterRelationshipEntitys) {
-                if (entity.organizationId == relationshipEntity.organizationId && entity.depth == relationshipEntity.depth && entity.bottom == relationshipEntity.bottom) {
-                    keepRelationship = true;
-                    afterRelationshipEntitys.remove(relationshipEntity);
-                    break;
-                }
-            }
-            if (!keepRelationship) {
-                tobeRemoveRelationshipEntitys.add(entity);
-            }
-        });
-
-        //新插入的关系，设置时间
-        afterRelationshipEntitys.forEach(entity -> {
-            entity.updateDt = System.currentTimeMillis();
-            entity.createDt = entity.updateDt;
-        });
-
-        //删除不需要的关系
-        relationshipEntityRepository.deleteAll(tobeRemoveRelationshipEntitys);
-
-        //添加新的关系
-        relationshipEntityRepository.saveAll(afterRelationshipEntitys);
-
-        //计算退出的组织和新加入的组织，计算之后previousOrganizationIds为离开的部门，afterOrganizationIds为新加入的部门。
-        Set<Integer> tmp = new HashSet<>(previousOrganizationIds);
-        previousOrganizationIds.removeAll(afterOrganizationIds);
-        afterOrganizationIds.removeAll(tmp);
-
-        //更新变动组织成员数
-        previousOrganizationIds.forEach(this::updateOrganizationMemberCount);
-        afterOrganizationIds.forEach(this::updateOrganizationMemberCount);
-
-        //退出的组织退出群组（组织可能已被删除，不能直接 .get()）
-        previousOrganizationIds.forEach(integer -> {
-            Optional<OrganizationEntity> organizationOptional = organizationEntityRepository.findById(integer);
-            if (!organizationOptional.isPresent()) {
-                return;
-            }
-            OrganizationEntity organizationEntity = organizationOptional.get();
-            if (!StringUtils.isNullOrEmpty(organizationEntity.groupId)) {
-                try {
-                    quitGroup(organizationEntity.groupId, Arrays.asList(employeeId));
-                } catch (IMServerException e) {
-                    LOG.warn("quit group failed when moving employee {}: {}", employeeId, e.getMessage());
-                }
-            }
-        });
-
-        //新加入的组织加入群组
-        afterOrganizationIds.forEach(integer -> {
-            Optional<OrganizationEntity> organizationOptional = organizationEntityRepository.findById(integer);
-            if (!organizationOptional.isPresent()) {
-                return;
-            }
-            OrganizationEntity organizationEntity = organizationOptional.get();
-            if (!StringUtils.isNullOrEmpty(organizationEntity.groupId)) {
-                try {
-                    addGroup(organizationEntity.groupId, organizationEntity.managerId, Arrays.asList(employeeId));
-                } catch (IMServerException e) {
-                    LOG.warn("join group failed when moving employee {}: {}", employeeId, e.getMessage());
-                }
-            }
-        });
-
-        //更新用户的组织为第一个
-        EmployeeEntity entity = optionalEmployee.get();
-        entity.organizationId = organizations.get(0);
-        employeeEntityRepository.save(entity);
-        LOG.info("Employee moved successfully, employeeId: {}, newOrganization: {}", employeeId, organizations.get(0));
-        return RestResult.ok(null);
+        return employeeDomainService.move(employeeId, organizations);
     }
 
     @Override
@@ -1942,8 +1797,17 @@ public class ServiceImpl implements Service {
             LOG.warn("Query employee failed - not exist: {}", employeeId);
             return RestResult.error(ERROR_NOT_EXIST);
         }
-
-        return RestResult.ok(convertEmployee(optionalEmployee.get(), executiveIds()));
+        ReadScope scope = scopeService.resolveReadScope();
+        if (!canReadEmployee(scope, employeeId)) {
+            LOG.warn("Query employee denied - out of scope: {}", employeeId);
+            return RestResult.error(ERROR_NO_RIGHT);
+        }
+        EmployeePojo pojo = employeeViewAssembler.assemble(optionalEmployee.get(), scope, null);
+        ScopeContext adminScope = adminScopeOrNull();
+        if (adminScope != null) {
+            pojo.globalProfileEditable = scopeService.canEditGlobalProfile(adminScope, employeeId);
+        }
+        return RestResult.ok(pojo);
     }
 
     @Override
@@ -1953,88 +1817,41 @@ public class ServiceImpl implements Service {
         if (!optionalEmployee.isPresent()) {
             return RestResult.error(ERROR_NOT_EXIST);
         }
-        result.employee = convertEmployee(optionalEmployee.get(), executiveIds());
-
+        ReadScope scope = scopeService.resolveReadScope();
+        if (!canReadEmployee(scope, employeeId)) {
+            return RestResult.error(ERROR_NO_RIGHT);
+        }
+        result.employee = employeeViewAssembler.assemble(optionalEmployee.get(), scope, null);
+        ScopeContext adminScope = adminScopeOrNull();
+        if (adminScope != null) {
+            result.employee.globalProfileEditable = scopeService.canEditGlobalProfile(adminScope, employeeId);
+        }
         List<RelationshipEntity> entities = relationshipEntityRepository.getEmployeeRelationships(employeeId);
         result.relationships = new ArrayList<>();
-        entities.forEach(entity -> result.relationships.add(convertRelationship(entity)));
-
+        for (RelationshipEntity entity : entities) {
+            if (scope.isAll() || scope.canReadOrgMembers(entity.organizationId)) {
+                result.relationships.add(convertRelationship(entity));
+            }
+        }
         return RestResult.ok(result);
     }
 
     @Override
     public RestResult queryListEmployee(List<String> employeeIds) {
+        ReadScope scope = scopeService.resolveReadScope();
         Iterable<EmployeeEntity> entities = employeeEntityRepository.findAllById(employeeIds);
-        List<EmployeePojo> list = new ArrayList<>();
-        Set<String> executiveIds = executiveIds();
-        entities.forEach(employeeEntity -> list.add(convertEmployee(employeeEntity, executiveIds)));
-        return RestResult.ok(list);
+        List<EmployeeEntity> readable = new ArrayList<>();
+        for (EmployeeEntity employeeEntity : entities) {
+            if (canReadEmployee(scope, employeeEntity.employeeId)) {
+                readable.add(employeeEntity);
+            }
+        }
+        return RestResult.ok(employeeViewAssembler.assemble(readable, scope, null));
     }
 
     @Override
     public RestResult deleteEmployee(String employeeId, boolean destroyIMUser) throws Exception {
-        LOG.info("Service: deleteEmployee, employeeId: {}, destroyIMUser: {}", employeeId, destroyIMUser);
-        Optional<EmployeeEntity> optionalEmployee = employeeEntityRepository.findById(employeeId);
-        if (!optionalEmployee.isPresent()) {
-            LOG.warn("Delete employee failed - not exist: {}", employeeId);
-            return RestResult.error(ERROR_NOT_EXIST);
-        }
-        //获取员工的所有关系
-        List<RelationshipEntity> entities = relationshipEntityRepository.getEmployeeRelationships(employeeId);
-
-        //获取员工的组织
-        Set<Integer> orgIds = new HashSet<>();
-        entities.forEach(entity -> orgIds.add(entity.organizationId));
-        for (Integer orgId : orgIds) {
-            Optional<OrganizationEntity> org = organizationEntityRepository.findById(orgId);
-            if (org.isPresent()) {
-                OrganizationEntity organization = org.get();
-                if (Objects.equals(organization.managerId, employeeId)) {
-                    return RestResult.error(ERROR_CANNOT_DELETE_ORGANIZATION_MANAGER);
-                }
-            }
-        }
-
-        //删除员工信息
-        employeeEntityRepository.deleteById(employeeId);
-
-        //同时从高管名单移除，避免留下孤儿记录（记录可能本来就不存在，不能直接 deleteById）
-        executiveRepository.findById(employeeId).ifPresent(executiveRepository::delete);
-
-        //删除员工的所有关系
-        relationshipEntityRepository.deleteAll(entities);
-
-        //更新组织成员数
-        orgIds.forEach(this::updateOrganizationMemberCount);
-
-        //退出组织的群组（组织可能已被删除，不能直接 .get()）
-        orgIds.forEach(integer -> {
-            Optional<OrganizationEntity> organizationOptional = organizationEntityRepository.findById(integer);
-            if (!organizationOptional.isPresent()) {
-                return;
-            }
-            OrganizationEntity organization = organizationOptional.get();
-            if (!StringUtils.isNullOrEmpty(organization.groupId)) {
-                try {
-                    quitGroup(organization.groupId, Arrays.asList(employeeId));
-                } catch (IMServerException e) {
-                    LOG.warn("quit group failed when deleting employee {}: {}", employeeId, e.getMessage());
-                }
-            }
-        });
-
-        //删除IM服务中的用户所有信息
-        if (destroyIMUser) {
-            try {
-                UserAdmin.destroyUser(employeeId);
-                LOG.info("IM user destroyed, employeeId: {}", employeeId);
-            } catch (Exception e) {
-                LOG.error("Failed to destroy IM user, employeeId: {}, error: {}", employeeId, e.getMessage(), e);
-            }
-        }
-
-        LOG.info("Employee deleted successfully, employeeId: {}", employeeId);
-        return RestResult.ok(null);
+        return employeeDomainService.deleteGlobal(employeeId, destroyIMUser);
     }
 
     @Override
@@ -2045,32 +1862,62 @@ public class ServiceImpl implements Service {
         if (count <= 0) {
             count = 20;
         }
-
-        Page<EmployeeEntity> entityPage = null;
+        ReadScope scope = scopeService.resolveReadScope();
         Pageable pageable = PageRequest.of(page, count);
         String searchKeyword = keyword == null ? null : keyword.trim();
+        Page<EmployeeEntity> entityPage;
         if (!StringUtils.isNullOrEmpty(searchKeyword)) {
             String nameKeyword = escapeLikeKeyword(searchKeyword);
             if (organizationId > 0) {
+                if (!scope.canReadOrgMembers(organizationId)) {
+                    return RestResult.error(ERROR_NO_RIGHT);
+                }
                 if (root) {
                     entityPage = employeeEntityRepository.searchByKeywordAndOrganizationRoot(nameKeyword, searchKeyword, organizationId, pageable);
                 } else {
                     entityPage = employeeEntityRepository.searchByKeywordAndOrganization(nameKeyword, searchKeyword, organizationId, pageable);
                 }
-            } else {
+            } else if (scope.isAll()) {
                 entityPage = employeeEntityRepository.searchByKeyword(nameKeyword, searchKeyword, pageable);
+            } else {
+                Set<Integer> orgIds = scope.queryOrgIds();
+                if (orgIds == null || orgIds.isEmpty()) {
+                    return RestResult.ok(emptyEmployeePage(page));
+                }
+                entityPage = root
+                        ? employeeEntityRepository.searchByKeywordAndOrganizationsBottom(nameKeyword, searchKeyword, orgIds, pageable)
+                        : employeeEntityRepository.searchByKeywordAndOrganizations(nameKeyword, searchKeyword, orgIds, pageable);
             }
         } else {
-            entityPage = employeeEntityRepository.searchByOrganization(organizationId, pageable);
+            if (organizationId > 0) {
+                if (!scope.canReadOrgMembers(organizationId)) {
+                    return RestResult.error(ERROR_NO_RIGHT);
+                }
+                entityPage = root
+                        ? employeeEntityRepository.searchByOrganizationRoot(organizationId, pageable)
+                        : employeeEntityRepository.searchByOrganization(organizationId, pageable);
+            } else if (scope.isAll()) {
+                entityPage = employeeEntityRepository.searchByOrganization(organizationId, pageable);
+            } else {
+                Set<Integer> orgIds = scope.queryOrgIds();
+                if (orgIds == null || orgIds.isEmpty()) {
+                    return RestResult.ok(emptyEmployeePage(page));
+                }
+                entityPage = employeeEntityRepository.searchByOrganizations(orgIds, pageable);
+            }
         }
 
         PageResponse<EmployeePojo> response = new PageResponse<>();
         response.totalPages = entityPage.getTotalPages();
         response.totalCount = (int) entityPage.getTotalElements();
         response.currentPage = page;
-        response.contents = new ArrayList<>();
-        Set<String> executiveIds = executiveIds();
-        entityPage.getContent().forEach(employeeEntity -> response.contents.add(convertEmployee(employeeEntity, executiveIds)));
+        response.contents = employeeViewAssembler.assemble(entityPage.getContent(), scope, null);
+        ScopeContext adminScope = adminScopeOrNull();
+        if (adminScope != null) {
+            for (EmployeePojo pojo : response.contents) {
+                pojo.globalProfileEditable = scopeService.canEditGlobalProfile(adminScope, pojo.employeeId);
+            }
+        }
         return RestResult.ok(response);
     }
 
@@ -2088,32 +1935,26 @@ public class ServiceImpl implements Service {
 
     @Override
     public RestResult listExecutives() {
-        // 一次 join 出高管本人信息；部门名只查用到的部门，避免把整棵组织树都拉出来
+        ReadScope scope = scopeService.resolveReadScope();
         List<EmployeeEntity> employees = executiveRepository.findExecutiveEmployees();
         Map<String, Long> createdAt = new HashMap<>();
         executiveRepository.findAll().forEach(e -> createdAt.put(e.employeeId, e.createdAt));
-
-        Set<Integer> departmentIds = new HashSet<>();
-        for (EmployeeEntity employee : employees) {
-            departmentIds.add(employee.organizationId);
-        }
-        Map<Integer, String> departmentNames = new HashMap<>();
-        if (!departmentIds.isEmpty()) {
-            organizationEntityRepository.findAllById(departmentIds)
-                .forEach(o -> departmentNames.put(o.id, o.name));
-        }
-
         List<ExecutivePojo> list = new ArrayList<>();
         for (EmployeeEntity employee : employees) {
+            if (!canReadEmployee(scope, employee.employeeId)) {
+                continue;
+            }
+            EmployeePojo view = employeeViewAssembler.assemble(employee, scope, null);
             ExecutivePojo pojo = new ExecutivePojo();
-            pojo.employeeId = employee.employeeId;
-            pojo.name = employee.name;
-            pojo.mobile = employee.mobile;
-            pojo.title = employee.title;
-            pojo.portraitUrl = employee.portraitUrl;
-            pojo.organizationId = employee.organizationId;
-            pojo.departmentName = departmentNames.get(employee.organizationId);
-            pojo.createdAt = createdAt.getOrDefault(employee.employeeId, 0L);
+            pojo.employeeId = view.employeeId;
+            pojo.name = view.name;
+            pojo.mobile = view.mobile;
+            pojo.title = view.title;
+            pojo.portraitUrl = view.portraitUrl;
+            pojo.organizationId = view.organizationId;
+            OrganizationEntity department = organizationTreeCache.node(view.organizationId);
+            pojo.departmentName = department == null ? null : department.name;
+            pojo.createdAt = createdAt.getOrDefault(view.employeeId, 0L);
             list.add(pojo);
         }
         return RestResult.ok(list);
@@ -2124,11 +1965,14 @@ public class ServiceImpl implements Service {
         if (employeeIds == null || employeeIds.isEmpty()) {
             return RestResult.error(ERROR_INVALID_PARAMETER);
         }
-        // 去重 + 过滤掉不存在的员工
+        scopeService.requireWritableAdmin();
         Set<String> distinct = new LinkedHashSet<>(employeeIds);
         distinct.removeIf(id -> id == null || id.trim().isEmpty());
         if (distinct.isEmpty()) {
             return RestResult.error(ERROR_INVALID_PARAMETER);
+        }
+        for (String employeeId : distinct) {
+            scopeService.requireManageEmployee(employeeId);
         }
         Set<String> existingEmployees = new HashSet<>(employeeEntityRepository.findExistingEmployeeIds(distinct));
         Set<String> alreadyExecutive = new HashSet<>(executiveRepository.findExistingExecutiveIds(distinct));
@@ -2154,7 +1998,9 @@ public class ServiceImpl implements Service {
         if (employeeId == null || employeeId.trim().isEmpty()) {
             return RestResult.error(ERROR_INVALID_PARAMETER);
         }
-        executiveRepository.findById(employeeId).ifPresent(executiveRepository::delete);
+        scopeService.requireWritableAdmin();
+        scopeService.requireManageEmployee(employeeId);
+        executiveRepository.deleteById(employeeId);
         return RestResult.ok(null);
     }
 
@@ -2170,9 +2016,17 @@ public class ServiceImpl implements Service {
 
     @Override
     public RestResult queryEmployeeRelationship(String employeeId) {
+        ReadScope scope = scopeService.resolveReadScope();
+        if (!canReadEmployee(scope, employeeId)) {
+            return RestResult.error(ERROR_NO_RIGHT);
+        }
         List<RelationshipEntity> entities = relationshipEntityRepository.getEmployeeRelationships(employeeId);
         List<RelationshipPojo> pojos = new ArrayList<>();
-        entities.forEach(entity -> pojos.add(convertRelationship(entity)));
+        for (RelationshipEntity entity : entities) {
+            if (scope.isAll() || scope.canReadOrgMembers(entity.organizationId)) {
+                pojos.add(convertRelationship(entity));
+            }
+        }
         return RestResult.ok(pojos);
     }
 
@@ -2241,6 +2095,7 @@ public class ServiceImpl implements Service {
             entity.status = ImportJob.STATUS_PENDING;
             entity.createDt = now;
             entity.updateDt = now;
+            entity.operatorAccount = getUserId();
             importJobRepository.save(entity);
 
             cleanupOldImportJobs();
@@ -2252,8 +2107,10 @@ public class ServiceImpl implements Service {
             job.setUpdateTime(now);
 
             String operatorId = getUserId();
+            final ScopeContext importScope = operatorId == null ? ScopeContext.empty() : scopeService.adminScopeOf(operatorId);
 
             importExecutor.submit(() -> {
+                ScopeService.setThreadScope(importScope);
                 AtomicBoolean finished = new AtomicBoolean(false);
                 Thread flushThread = new Thread(() -> {
                     while (!finished.get()) {
@@ -2275,7 +2132,7 @@ public class ServiceImpl implements Service {
                     job.setUpdateTime(System.currentTimeMillis());
                     syncJobToDb(job);
 
-                    RestResult result = importOrganizationInternal(tempFile, job);
+                    RestResult result = importOrganizationInternal(tempFile, job, importScope);
                     if (result.getCode() == SUCCESS.code) {
                         job.setStatus(ImportJob.STATUS_SUCCESS);
                     } else {
@@ -2288,6 +2145,7 @@ public class ServiceImpl implements Service {
                     job.setStatus(ImportJob.STATUS_FAILED);
                     job.setErrorMessage(buildImportErrorDetail(e));
                 } finally {
+                    ScopeService.clearThreadScope();
                     finished.set(true);
                     try {
                         flushThread.join(3000);
@@ -2387,10 +2245,19 @@ public class ServiceImpl implements Service {
         if (!optional.isPresent()) {
             return RestResult.error(ERROR_NOT_EXIST);
         }
-        return RestResult.ok(convertToImportJob(optional.get()));
+        ImportJobEntity entity = optional.get();
+        ScopeContext scope = scopeService.requireAdminScope();
+        if (!scope.isPlatformAdmin()) {
+            String current = scopeService.currentAccount();
+            if (entity.operatorAccount == null || !entity.operatorAccount.equals(current)) {
+                LOG.warn("query import job denied: job {} belongs to {}", jobId, entity.operatorAccount);
+                return RestResult.error(ERROR_NO_RIGHT);
+            }
+        }
+        return RestResult.ok(convertToImportJob(entity));
     }
 
-    private RestResult importOrganizationInternal(File tempFile, ImportJob job) {
+    private RestResult importOrganizationInternal(File tempFile, ImportJob job, ScopeContext importScope) {
         LOG.info("Service: importOrganizationInternal, file: {}", tempFile.getAbsolutePath());
         try (FileInputStream fis = new FileInputStream(tempFile)) {
             XSSFWorkbook sourceWorkbook = new XSSFWorkbook(fis);
@@ -2637,6 +2504,11 @@ public class ServiceImpl implements Service {
             }
 
             int departmentCount = countOrganizationTreeNodes(trees);
+            String scopeError = validateImportScope(trees, importScope);
+            if (scopeError != null) {
+                LOG.warn("import scope validation failed: {}", scopeError);
+                return RestResult.result(ERROR_NO_RIGHT, scopeError);
+            }
             job.setDepartmentCount(departmentCount);
             saveOrganization(trees, employeeMobileMap, job);
             LOG.info("Organization imported successfully");
@@ -2857,47 +2729,23 @@ public class ServiceImpl implements Service {
 
     @Override
     public RestResult updateEmployeePassword(String employeeId, String password) throws Exception {
-        // 双保险：除了 Shiro 的 /api/employee/update_password=admin 规则，业务层再校验一次
-        if (!SecurityUtils.getSubject().isPermitted("user:admin")) {
-            return RestResult.error(RestResult.RestCode.ERROR_NO_RIGHT);
-        }
-        if (password == null || password.length() < 6) {
-            return RestResult.error(RestResult.RestCode.ERROR_INVALID_PARAMETER);
-        }
-        // 检查员工是否存在
-        Optional<EmployeeEntity> optionalEmployee = employeeEntityRepository.findById(employeeId);
-        if (!optionalEmployee.isPresent()) {
-            return RestResult.error(ERROR_NOT_EXIST);
-        }
-        
-        // 检查第二个数据源是否配置
-        if (userPasswordRepository == null) {
-            LOG.warn("Secondary datasource not configured, cannot update password for user: {}", employeeId);
-            return RestResult.error(ERROR_SERVER_ERROR);
-        }
-        
-        // 更新密码
-        java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-1");
-        digest.reset();
-        String salt = java.util.UUID.randomUUID().toString();
-        digest.update(salt.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        byte[] hashed = digest.digest(password.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        String hashedPwd = java.util.Base64.getEncoder().encodeToString(hashed);
-        
-        UserPassword up = new UserPassword(employeeId, hashedPwd, salt);
-        userPasswordRepository.save(up);
-        
-        return RestResult.ok(null);
+        return employeeDomainService.updatePassword(employeeId, password);
     }
 
     @Override
     public RestResult resetAll() {
-        LOG.info("Service: resetAll - clearing all data");
+        LOG.info("Service: resetAll - clearing all business data");
+        scopeService.requireSuperAdmin();
         try {
-            organizationEntityRepository.deleteAll();
-            employeeEntityRepository.deleteAll();
+            employmentDeptRepository.deleteAll();
+            employmentRepository.deleteAll();
             relationshipEntityRepository.deleteAll();
-            LOG.info("All data cleared successfully");
+            executiveRepository.deleteAll();
+            employeeEntityRepository.deleteAll();
+            organizationEntityRepository.deleteAll();
+            organizationTreeCache.invalidate();
+            touchOrganizationVersion();
+            LOG.info("All business data cleared successfully");
             return RestResult.ok(null);
         } catch (Exception e) {
             LOG.error("Reset all failed: {}", e.getMessage(), e);
@@ -2938,23 +2786,29 @@ public class ServiceImpl implements Service {
 
     @Override
     public RestResult getLogs(int page, int count) {
+        ScopeContext scope = scopeService.requireAdminScope();
         Pageable pageable = PageRequest.of(page, count);
         long since = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000;
-        Page<OperationLogEntity> logEntityPage = operationLogEntityRepository.getLogsByPages(since, pageable);
+        Page<OperationLogEntity> logEntityPage;
+        if (scope.isPlatformAdmin()) {
+            logEntityPage = operationLogEntityRepository.getLogsByPages(since, pageable);
+        } else {
+            Set<Integer> companies = new HashSet<>(scope.getVisibleCompanyIds());
+            companies.add(0);
+            logEntityPage = operationLogEntityRepository.getLogsByPagesAndCompanies(since, companies, pageable);
+        }
         PageResponse<OperationLogPojo> response = new PageResponse<>();
         response.totalPages = logEntityPage.getTotalPages();
         response.totalCount = (int) logEntityPage.getTotalElements();
+        response.currentPage = page;
         response.contents = new ArrayList<>();
         logEntityPage.getContent().forEach(entity -> response.contents.add(convertOperationLog(entity)));
-
         return RestResult.ok(response);
     }
 
     @Override
     public RestResult clearOperationLogs() {
-        if (!SecurityUtils.getSubject().isPermitted("user:admin")) {
-            return RestResult.error(RestResult.RestCode.ERROR_NO_RIGHT);
-        }
+        scopeService.requireSuperAdmin();
         try {
             operationLogEntityRepository.deleteAll();
             recordOpLog("清空日志", "清空了所有操作日志", true);
@@ -3061,208 +2915,106 @@ public class ServiceImpl implements Service {
         }
     }
 
-    // ------------------------------------------------------------------ 删除组织 / 未分配员工
+    // ------------------------------------------------------------------ 多公司 / 范围辅助
 
-    @Override
-    public RestResult queryOrganizationDeleteInfo(int id) {
-        Optional<OrganizationEntity> optional = organizationEntityRepository.findById(id);
-        if (!optional.isPresent()) {
-            return RestResult.error(ERROR_NOT_EXIST);
+    private boolean canReadEmployee(ReadScope scope, String employeeId) {
+        if (scope.isAll()) {
+            return true;
         }
-        OrganizationEntity organization = optional.get();
-        List<OrganizationEntity> children = organizationEntityRepository.findAllByParentId(id);
-        long employeeCount = relationshipEntityRepository.countDirectMembers(id);
-        boolean isCompany = organization.parentId == 0;
-
-        OrganizationDeleteInfoPojo info = new OrganizationDeleteInfoPojo();
-        info.id = id;
-        info.name = organization.name;
-        info.isCompany = isCompany;
-        info.parentId = organization.parentId;
-        info.childCount = children.size();
-        info.employeeCount = (int) employeeCount;
-        if (organization.parentId > 0) {
-            organizationEntityRepository.findById(organization.parentId)
-                    .ifPresent(parent -> info.parentName = parent.name);
-        }
-
-        // 区分“只属于本部门、会被移动到上级部门”和“同时属于其它部门、只移除本部门关系”的员工
-        List<EmployeeEntity> directEmployees = employeeEntityRepository.findByOrganizationId(id);
-        info.employeeCount = directEmployees.size();
-        for (EmployeeEntity employee : directEmployees) {
-            boolean hasOtherDepartment = false;
-            for (RelationshipEntity relationship : relationshipEntityRepository.getEmployeeRelationships(employee.employeeId)) {
-                if (!relationship.bottom || relationship.organizationId == id) {
-                    continue;
-                }
-                if (organizationEntityRepository.findById(relationship.organizationId).isPresent()) {
-                    hasOtherDepartment = true;
-                    break;
-                }
-            }
-            if (hasOtherDepartment) {
-                info.keepOtherDepartmentCount++;
-            } else {
-                info.moveToParentCount++;
+        for (EmploymentDeptEntity dept : employmentDeptRepository
+                .findByEmployeeIdAndStatus(employeeId, EmploymentDeptEntity.STATUS_ACTIVE)) {
+            if (scope.canReadOrgMembers(dept.departmentId)) {
+                return true;
             }
         }
-
-        if (info.childCount > 0) {
-            info.canDelete = false;
-            info.message = "该组织下还有 " + info.childCount + " 个下级部门，请先删除下级部门";
-        } else if (isCompany && info.employeeCount > 0) {
-            info.canDelete = false;
-            info.message = "公司下还有 " + info.employeeCount + " 名员工，不能删除；请先移出、调岗或删除员工";
-        } else if (isCompany) {
-            info.canDelete = true;
-            info.message = "确定删除公司「" + organization.name + "」吗？";
-        } else if (info.employeeCount == 0) {
-            info.canDelete = true;
-            info.message = "确定删除部门「" + organization.name + "」吗？";
-        } else if (info.keepOtherDepartmentCount == 0) {
-            // 全部员工都只属于本部门：会移动到上级部门
-            info.canDelete = true;
-            info.message = "该部门下 " + info.moveToParentCount + " 名员工将移动到上级部门「"
-                    + (info.parentName == null ? "" : info.parentName) + "」，是否继续？";
-        } else if (info.moveToParentCount == 0) {
-            // 全部员工都同时属于其它部门：只移出本部门
-            info.canDelete = true;
-            info.message = "该部门下 " + info.keepOtherDepartmentCount
-                    + " 名员工同时属于其它部门，删除后仅移出本部门（保留其它部门任职），是否继续？";
-        } else {
-            // 混合场景：分别说明两类员工去向
-            info.canDelete = true;
-            info.message = "该部门下共 " + info.employeeCount + " 名员工：其中 " + info.moveToParentCount
-                    + " 名将移动到上级部门「" + (info.parentName == null ? "" : info.parentName) + "」；另外 "
-                    + info.keepOtherDepartmentCount + " 名同时属于其它部门，仅移出本部门（保留其它部门任职），是否继续？";
-        }
-        return RestResult.ok(info);
+        return false;
     }
 
-    @Override
-    public RestResult queryUnassignedEmployees(int page, int count) {
-        if (page < 0) {
-            page = 0;
+    private ScopeContext adminScopeOrNull() {
+        try {
+            if (scopeService.principalType() == cn.wildfirechat.org.scope.ScopeService.PrincipalType.ADMIN) {
+                return scopeService.requireAdminScope();
+            }
+        } catch (Exception ignored) {
         }
-        if (count <= 0 || count > 200) {
-            count = 20;
-        }
-        Page<EmployeeEntity> entityPage = employeeEntityRepository
-                .findUnassignedEmployees(PageRequest.of(page, count));
+        return null;
+    }
+
+    private PageResponse<EmployeePojo> emptyEmployeePage(int page) {
         PageResponse<EmployeePojo> response = new PageResponse<>();
-        response.totalCount = (int) entityPage.getTotalElements();
-        response.totalPages = entityPage.getTotalPages();
+        response.totalPages = 0;
+        response.totalCount = 0;
         response.currentPage = page;
         response.contents = new ArrayList<>();
-        Set<String> executiveIds = executiveIds();
-        entityPage.getContent().forEach(entity -> response.contents.add(convertEmployee(entity, executiveIds)));
-        return RestResult.ok(response);
+        return response;
     }
 
-    /**
-     * 按给定的“直接部门集合”重建员工组织关系（祖先链自动补齐）。
-     * 用于删除部门/修复未分配员工：只动该员工的关系，不再使用“替换全部关系”的 moveEmployee 语义。
-     */
-    private RelationshipSync rebuildEmployeeRelationships(String employeeId, List<Integer> directDepartmentIds) throws Exception {
-        List<RelationshipEntity> oldRelationships = relationshipEntityRepository.getEmployeeRelationships(employeeId);
-        Set<Integer> oldOrgIds = new HashSet<>();
-        oldRelationships.forEach(relationship -> oldOrgIds.add(relationship.organizationId));
-        relationshipEntityRepository.deleteAll(oldRelationships);
-
-        Set<Integer> newOrgIds = new LinkedHashSet<>();
-        Set<String> insertedKeys = new HashSet<>();
-        long now = System.currentTimeMillis();
-        for (Integer departmentId : directDepartmentIds) {
-            OrganizationEntity department = organizationEntityRepository.findById(departmentId).orElse(null);
-            if (department == null) {
-                continue;
-            }
-            List<OrganizationEntity> chain = new ArrayList<>(getAncestorOrganization(departmentId));
-            chain.add(department);
-            int parentOrgId = 0;
-            for (int depth = 0; depth < chain.size(); depth++) {
-                OrganizationEntity org = chain.get(depth);
-                newOrgIds.add(org.id);
-                boolean bottom = depth == chain.size() - 1;
-                String key = org.id + ":" + depth + ":" + bottom;
-                if (!insertedKeys.add(key)) {
-                    parentOrgId = org.id;
-                    continue;
-                }
-                RelationshipEntity relationship = new RelationshipEntity();
-                relationship.employeeId = employeeId;
-                relationship.organizationId = org.id;
-                relationship.depth = depth;
-                relationship.parentOrganizationId = parentOrgId;
-                relationship.bottom = bottom;
-                relationship.createDt = now;
-                relationship.updateDt = now;
-                try {
-                    relationshipEntityRepository.save(relationship);
-                } catch (Exception e) {
-                    LOG.debug("duplicate relationship skipped: {}", key);
-                }
-                parentOrgId = org.id;
-            }
-        }
-        Set<Integer> union = new HashSet<>(oldOrgIds);
-        union.addAll(newOrgIds);
-        union.forEach(this::updateOrganizationMemberCount);
-
-        RelationshipSync sync = new RelationshipSync();
-        sync.oldOrgIds = oldOrgIds;
-        sync.newOrgIds = newOrgIds;
-        return sync;
+    private void touchOrganizationVersion() {
+        systemConfigService.bumpOrgVersion();
     }
 
-    /** 员工组织变化后同步部门群（只处理差异，组织可能已删除） */
-    private void syncEmployeeGroups(String employeeId, RelationshipSync sync) {
-        for (Integer orgId : sync.oldOrgIds) {
-            if (sync.newOrgIds.contains(orgId)) {
-                continue;
+    /** 导入范围校验：普通管理员不能创建根公司和范围外组织；所有写入必须落在管理范围内 */
+    private String validateImportScope(List<OrganizationTree> trees, ScopeContext scope) {
+        for (OrganizationTree tree : trees) {
+            String error = validateImportNode(tree, scope, true);
+            if (error != null) {
+                return error;
             }
-            organizationEntityRepository.findById(orgId).ifPresent(organization -> {
-                if (!StringUtils.isNullOrEmpty(organization.groupId)) {
-                    try {
-                        quitGroup(organization.groupId, Arrays.asList(employeeId));
-                    } catch (Exception e) {
-                        LOG.warn("quit group failed, org {}: {}", orgId, e.getMessage());
-                    }
-                }
-            });
         }
-        for (Integer orgId : sync.newOrgIds) {
-            if (sync.oldOrgIds.contains(orgId)) {
-                continue;
-            }
-            organizationEntityRepository.findById(orgId).ifPresent(organization -> {
-                if (!StringUtils.isNullOrEmpty(organization.groupId)) {
-                    try {
-                        addGroup(organization.groupId, organization.managerId, Arrays.asList(employeeId));
-                    } catch (Exception e) {
-                        LOG.warn("join group failed, org {}: {}", orgId, e.getMessage());
-                    }
-                }
-            });
-        }
+        return null;
     }
 
-    /** 兜底清理指向已删除组织的悬挂关系（历史数据/异常删除后） */
-    private void cleanupDanglingRelationships() {
-        try {
-            List<RelationshipEntity> dangling = relationshipEntityRepository.findDanglingRelationships();
-            if (dangling != null && !dangling.isEmpty()) {
-                relationshipEntityRepository.deleteAll(dangling);
-                LOG.warn("cleaned {} dangling relationships", dangling.size());
+    private String validateImportNode(OrganizationTree tree, ScopeContext scope, boolean parentManageable) {
+        OrganizationEntity entity = tree.entity;
+        boolean manageable;
+        if (entity.id > 0) {
+            manageable = scope.isPlatformAdmin() || scope.canManageOrg(entity.id);
+            if (!manageable) {
+                return "组织「" + entity.name + "」不在管理范围内，本次未导入任何数据";
             }
-        } catch (Exception e) {
-            LOG.warn("cleanup dangling relationships failed: {}", e.getMessage());
+        } else if (tree.parent == null) {
+            if (!scope.isPlatformAdmin()) {
+                return "普通管理员不能通过导入创建公司（「" + entity.name + "」），本次未导入任何数据";
+            }
+            manageable = true;
+        } else {
+            if (!parentManageable) {
+                return "无权在「" + tree.parent.entity.name + "」下创建部门「" + entity.name + "」，本次未导入任何数据";
+            }
+            manageable = true;
         }
+        for (OrganizationTree child : tree.nodes) {
+            String error = validateImportNode(child, scope, manageable);
+            if (error != null) {
+                return error;
+            }
+        }
+        return null;
     }
 
-    private static class RelationshipSync {
-        Set<Integer> oldOrgIds;
-        Set<Integer> newOrgIds;
+    private boolean isDepartmentMember(String employeeId, int departmentId) {
+        if (StringUtils.isNullOrEmpty(employeeId)) {
+            return false;
+        }
+        Optional<EmploymentDeptEntity> dept = employmentDeptRepository
+                .findById(new EmploymentDeptId(employeeId, departmentId));
+        return dept.isPresent() && dept.get().status == EmploymentDeptEntity.STATUS_ACTIVE;
+    }
+
+    @Override
+    public RestResult leaveCompany(String employeeId, int companyId) throws Exception {
+        return employeeDomainService.leaveCompany(employeeId, companyId);
+    }
+
+    @Override
+    public RestResult removeFromDepartment(String employeeId, int departmentId) {
+        return employeeDomainService.removeFromDepartment(employeeId, departmentId);
+    }
+
+    @Override
+    public RestResult transferCompany(String employeeId, int fromCompanyId, int toCompanyId,
+                                      int toDepartmentId, EmployeePojo employeeInfo) throws Exception {
+        return employeeDomainService.transferCompany(employeeId, fromCompanyId, toCompanyId, toDepartmentId, employeeInfo);
     }
 
 }

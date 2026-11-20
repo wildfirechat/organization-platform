@@ -38,17 +38,25 @@ public class PasswordRealm extends AuthorizingRealm {
             String account = (String)principalCollection.getPrimaryPrincipal();
             Optional<User> optionalUser = userRepository.findByAccount(account);
 
-            if(optionalUser.isPresent()) {
+            if(optionalUser.isPresent() && optionalUser.get().isEnabled()) {
                 Set<String> stringSet = new HashSet<>();
-                // TODO 改为基于角色授权，这样子的话，在数据库里面配置角色就行，权限的话，数据库里面没有权限，而这儿通过代码添加权限
                 Set<String> roleSet = new HashSet<>();
-                roleSet.add(optionalUser.get().getRole());
+                String role = optionalUser.get().getRole();
+                if (role == null) {
+                    role = User.ROLE_VIEWER;
+                }
+                roleSet.add(role);
                 info.setRoles(roleSet);
 
-                if ("admin".equals(optionalUser.get().getRole())) {
+                if (User.ROLE_SUPER_ADMIN.equals(role)) {
                     stringSet.add("user:view");
                     stringSet.add("user:admin");
-                } else if("user".equals(optionalUser.get().getRole())) {
+                    stringSet.add("user:super");
+                } else if (User.ROLE_ADMIN.equals(role)) {
+                    stringSet.add("user:view");
+                    stringSet.add("user:admin");
+                } else {
+                    // viewer / 未知角色：最小权限，只读
                     stringSet.add("user:view");
                 }
                 info.setStringPermissions(stringSet);
@@ -64,6 +72,9 @@ public class PasswordRealm extends AuthorizingRealm {
             String account = (String) authenticationToken.getPrincipal();
             Optional<User> optionalUser = userRepository.findByAccount(account);
             if (optionalUser.isPresent()) {
+                if (!optionalUser.get().isEnabled()) {
+                    throw new LockedAccountException("account disabled");
+                }
                 SimpleAuthenticationInfo simpleAuthenticationInfo = new SimpleAuthenticationInfo(account, optionalUser.get().getPasswordMd5(), getName());
                 simpleAuthenticationInfo.setCredentialsSalt(ByteSource.Util.bytes(optionalUser.get().getSalt()));
                 return simpleAuthenticationInfo;

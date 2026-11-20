@@ -8,13 +8,17 @@ import org.apache.shiro.session.Session;
 import org.apache.shiro.session.UnknownSessionException;
 import org.apache.shiro.session.mgt.SimpleSession;
 import org.apache.shiro.session.mgt.eis.SessionDAO;
+import org.apache.shiro.subject.PrincipalCollection;
+import org.apache.shiro.subject.support.DefaultSubjectContext;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.*;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -124,6 +128,35 @@ public class DBSessionDao implements SessionDAO {
         // 原 sessionMap 未被实际维护，直接返回空集合即可
         // 如需准确数据，应从数据库查询
         return java.util.Collections.emptyList();
+    }
+
+    /**
+     * 删除指定主体的所有会话（停用账号、重置密码、降级角色时调用）。
+     *
+     * <p>Shiro 的全局会话超时被设置为极大值，所以必须显式踢出，否则被停用的账号仍可用旧会话访问。
+     */
+    public int deleteSessionsByPrincipal(String principal) {
+        if (principal == null || principal.isEmpty()) {
+            return 0;
+        }
+        int deleted = 0;
+        List<ShiroSession> sessions = new ArrayList<>();
+        shiroSessionRepository.findAll().forEach(sessions::add);
+        for (ShiroSession shiroSession : sessions) {
+            Session session = byteToSession(shiroSession.getSessionData());
+            if (session == null) {
+                continue;
+            }
+            Object principals = session.getAttribute(DefaultSubjectContext.PRINCIPALS_SESSION_KEY);
+            if (principals instanceof PrincipalCollection) {
+                Object primary = ((PrincipalCollection) principals).getPrimaryPrincipal();
+                if (principal.equals(primary)) {
+                    delete(session);
+                    deleted++;
+                }
+            }
+        }
+        return deleted;
     }
 
     private byte[] sessionToByte(Session session) {

@@ -34,12 +34,18 @@ public interface Service {
     RestResult repairOrganizationGroup(int id) throws IMServerException;
 
     RestResult createEmployee(EmployeePojo employeePojo) throws Exception;
-    RestResult updateEmployee(EmployeePojo employeePojo) throws IMServerException;
+    RestResult updateEmployee(EmployeePojo employeePojo) throws Exception;
     RestResult moveEmployee(String employeeId, List<Integer> organizations) throws Exception;
     RestResult queryEmployee(String employeeId);
     RestResult queryEmployeeEx(String employeeId);
     RestResult queryListEmployee(List<String> employeeIds);
     RestResult deleteEmployee(String employeeId, boolean destroyIMUser) throws Exception;
+    /** 移出部门：只处理该部门任职 */
+    RestResult removeFromDepartment(String employeeId, int departmentId);
+    /** 从本公司离职：只处理本公司任职，无有效任职时自动删除 IM 用户 */
+    RestResult leaveCompany(String employeeId, int companyId) throws Exception;
+    /** 跨公司调动（仅超级管理员） */
+    RestResult transferCompany(String employeeId, int fromCompanyId, int toCompanyId, int toDepartmentId, EmployeePojo employeeInfo) throws Exception;
     RestResult searchEmployee(String keyword, int organizationId, boolean root, int page, int count);
     RestResult updateEmployeePassword(String employeeId, String password) throws Exception;
 

@@ -30,12 +30,22 @@ public class ApiController {
     @Autowired
     private Service mService;
 
+    @Autowired
+    private cn.wildfirechat.org.config.SystemConfigService systemConfigService;
+
     private void recordOpLog(String operation, String value, Object result) {
         boolean success = false;
         if (result instanceof RestResult) {
             success = ((RestResult) result).getCode() == 0;
         }
         mService.recordOpLog(operation, value, success);
+    }
+
+    @ResponseBody
+    @ExceptionHandler(cn.wildfirechat.org.exception.ScopeDeniedException.class)
+    public Object handleScopeDenied(cn.wildfirechat.org.exception.ScopeDeniedException e) {
+        LOG.warn("Request denied by scope: {}", e.getMessage());
+        return RestResult.error(RestResult.RestCode.ERROR_NO_RIGHT);
     }
 
     @ResponseBody
@@ -552,6 +562,51 @@ public class ApiController {
             inputStream.close();
             return "下载成功!";
         }
+    }
+
+    /**
+     * 客户端通讯录版本号：组织/人员/可见性变更后自增，客户端据此判断是否需要刷新缓存
+     */
+    @GetMapping(value = "org_version", produces = "application/json;charset=UTF-8")
+    public Object getOrgVersion() {
+        return RestResult.ok(systemConfigService.getOrgVersion());
+    }
+
+    /**
+     * 移出部门：只处理该部门任职，需要该部门的管理权限
+     */
+    @Transactional
+    @PostMapping(value = "employee/remove_department", produces = "application/json;charset=UTF-8")
+    public Object removeEmployeeFromDepartment(@RequestBody EmployeeCompanyOperationPojo pojo) throws Exception {
+        LOG.info("Request: removeEmployeeFromDepartment, employeeId: {}, departmentId: {}", pojo.employeeId, pojo.departmentId);
+        Object result = mService.removeFromDepartment(pojo.employeeId, pojo.departmentId);
+        recordOpLog("移出部门", "用户ID：" + pojo.employeeId + "，部门ID：" + pojo.departmentId, result);
+        return result;
+    }
+
+    /**
+     * 从本公司离职：只处理本公司任职；无任何有效任职时系统自动删除 IM 用户
+     */
+    @Transactional
+    @PostMapping(value = "employee/leave_company", produces = "application/json;charset=UTF-8")
+    public Object leaveCompany(@RequestBody EmployeeCompanyOperationPojo pojo) throws Exception {
+        LOG.info("Request: leaveCompany, employeeId: {}, companyId: {}", pojo.employeeId, pojo.companyId);
+        Object result = mService.leaveCompany(pojo.employeeId, pojo.companyId);
+        recordOpLog("本公司离职", "用户ID：" + pojo.employeeId + "，公司ID：" + pojo.companyId, result);
+        return result;
+    }
+
+    /**
+     * 跨公司调动（仅超级管理员）
+     */
+    @Transactional
+    @PostMapping(value = "employee/transfer_company", produces = "application/json;charset=UTF-8")
+    public Object transferCompany(@RequestBody EmployeeCompanyOperationPojo pojo) throws Exception {
+        LOG.info("Request: transferCompany, employeeId: {}, {} -> {}", pojo.employeeId, pojo.fromCompanyId, pojo.toCompanyId);
+        Object result = mService.transferCompany(pojo.employeeId, pojo.fromCompanyId, pojo.toCompanyId,
+                pojo.toDepartmentId, pojo.employment);
+        recordOpLog("跨公司调动", "用户ID：" + pojo.employeeId + "，从公司：" + pojo.fromCompanyId + "，到公司：" + pojo.toCompanyId, result);
+        return result;
     }
 
     @ResponseBody
