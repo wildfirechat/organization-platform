@@ -7,24 +7,28 @@
             <div class="profile-meta">
                 <p class="name">{{ employee.name }}</p>
                 <p class="id wf-muted">{{ `用户 ID: ${employee.employeeId}` }}</p>
+                <p class="id wf-muted" v-if="employee.companyId">
+                    {{ `当前公司 ID: ${employee.companyId}，当前部门 ID: ${employee.organizationId}` }}
+                </p>
             </div>
         </div>
 
         <el-alert type="warning" :closable="false" show-icon
-                  title="离职后该成员将从所在部门中移除"
-                  description="此操作不可撤销，请确认无误后再继续"/>
+                  title="请选择处理方式"
+                  description="「移出部门」只解除该部门任职；「从本公司离职」结束该公司全部任职。若员工在其他公司仍有有效任职，IM 用户会保留；否则系统自动删除 IM 用户，无需人工勾选。"/>
 
-        <el-checkbox v-model="destroyIMUser" class="destroy-check">同时删除对应的 IM 用户</el-checkbox>
-
-        <div class="wf-dialog-actions">
+        <div class="wf-dialog-actions action-wrap">
             <el-button @click="onDeleteEmployee(false)">取消</el-button>
-            <el-button type="danger" @click="onConfirm">确认离职</el-button>
+            <el-button v-if="employee.organizationId" @click="onRemoveDepartment">移出当前部门</el-button>
+            <el-button v-if="employee.companyId" type="warning" @click="onLeaveCompany">从本公司离职</el-button>
+            <el-button v-if="isSuperAdmin" type="danger" @click="onGlobalDelete">全局删除员工</el-button>
         </div>
     </div>
 </template>
 
 <script>
 import {useOrgStore} from "@/store/stores/orgStore";
+import {useUserStore} from "@/store/stores/userStore";
 
 export default {
     name: "DeleteEmployee",
@@ -41,24 +45,61 @@ export default {
 
     setup() {
         const orgStore = useOrgStore();
-        return {orgStore};
+        const userStore = useUserStore();
+        return {orgStore, userStore};
     },
-
-    data() {
-        return {
-            destroyIMUser: false,
+    computed: {
+        isSuperAdmin() {
+            return !!this.userStore.superAdmin;
         }
     },
     methods: {
-        onConfirm() {
-            this.orgStore.deleteEmployee({employeeId: this.employee.employeeId, destroyIMUser: this.destroyIMUser})
-                .then(() => {
-                    this.onDeleteEmployee(true);
-                })
-                .catch(e => {
-                    console.error('deleteEmployee error', e);
-                    this.onDeleteEmployee(false);
-                })
+        finish(ok) {
+            this.onDeleteEmployee(ok);
+        },
+        async onRemoveDepartment() {
+            try {
+                await this.orgStore.removeFromDepartment({
+                    employeeId: this.employee.employeeId,
+                    departmentId: this.employee.organizationId
+                });
+                this.$message.success('已移出该部门');
+                this.finish(true);
+            } catch (e) {
+                this.finish(false);
+            }
+        },
+        async onLeaveCompany() {
+            try {
+                await this.$confirm('确认结束该员工在本公司的全部任职吗？', '本公司离职', {type: 'warning'});
+            } catch (e) {
+                return;
+            }
+            try {
+                await this.orgStore.leaveCompany({
+                    employeeId: this.employee.employeeId,
+                    companyId: this.employee.companyId
+                });
+                this.$message.success('已办理本公司离职');
+                this.finish(true);
+            } catch (e) {
+                this.finish(false);
+            }
+        },
+        async onGlobalDelete() {
+            try {
+                await this.$confirm('全局删除会移除该员工的档案、全部公司任职和 IM 用户，且不可恢复。确认继续？',
+                    '全局删除员工', {type: 'error'});
+            } catch (e) {
+                return;
+            }
+            try {
+                await this.orgStore.deleteEmployee({employeeId: this.employee.employeeId, destroyIMUser: true});
+                this.$message.success('已全局删除');
+                this.finish(true);
+            } catch (e) {
+                this.finish(false);
+            }
         }
     }
 }
@@ -91,7 +132,8 @@ export default {
     font-size: 13px;
 }
 
-.destroy-check {
-    margin-top: 16px;
+.action-wrap {
+    flex-wrap: wrap;
+    gap: 8px;
 }
 </style>

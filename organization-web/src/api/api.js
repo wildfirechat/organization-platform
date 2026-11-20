@@ -134,5 +134,66 @@ export default {
      */
     async deleteExecutive(employeeId) {
         return axios.post('/executive/delete', {employeeId});
+    },
+
+    // ------------------------------------------------------------------ 多公司 / 管理员
+    async getAdminMe() {
+        return axios.get('/admin/me');
+    },
+
+    async listAdmins() {
+        return axios.post('/admin/admins/list');
+    },
+
+    async saveAdmin(payload) {
+        return axios.post('/admin/admins/save', payload);
+    },
+
+    async setAdminScopes(payload) {
+        return axios.post('/admin/admins/scopes', payload);
+    },
+
+    async resetAdminPassword(payload) {
+        return axios.post('/admin/admins/reset_password', payload);
+    },
+
+    async deleteAdmin(payload) {
+        return axios.post('/admin/admins/delete', payload);
+    },
+
+    async getClientVisibility() {
+        return axios.get('/admin/config/client_visibility');
+    },
+
+    async setClientVisibility(payload) {
+        return axios.post('/admin/config/client_visibility', payload);
+    },
+
+    async listCompanies() {
+        return axios.get('/admin/companies');
+    },
+
+    async createCompany(payload) {
+        return axios.post('/admin/companies/create', payload);
+    },
+
+    /** 移出部门：只处理该部门任职 */
+    async removeFromDepartment(payload) {
+        return axios.post('/employee/remove_department', payload);
+    },
+
+    /** 从本公司离职：只处理本公司任职 */
+    async leaveCompany(payload) {
+        return axios.post('/employee/leave_company', payload);
+    },
+
+    /** 跨公司调动（仅超级管理员） */
+    async transferCompany(payload) {
+        return axios.post('/employee/transfer_company', payload);
+    },
+
+    /** 客户端通讯录版本号 */
+    async getOrgVersion() {
+        return axios.get('/org_version');
     }
 }

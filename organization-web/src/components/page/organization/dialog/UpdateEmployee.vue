@@ -1,6 +1,9 @@
 <template>
     <div>
-        <el-form label-position="right" label-width="90px">
+        <el-alert v-if="employee && employee.globalProfileEditable === false"
+                  type="info" :closable="false" show-icon
+                  title="该员工在其他公司也有任职，姓名、手机号、邮箱、性别、头像需由超级管理员修改"/>
+        <el-form label-position="right" label-width="90px" style="margin-top: 8px">
             <el-row :gutter="20">
                 <el-col :span="12">
                     <el-form-item label="用户ID">
@@ -9,7 +12,7 @@
                 </el-col>
                 <el-col :span="12">
                     <el-form-item label="姓名">
-                        <el-input v-model.trim="form.name" placeholder="请输入姓名"></el-input>
+                        <el-input v-model.trim="form.name" placeholder="请输入姓名" :disabled="globalReadonly"></el-input>
                     </el-form-item>
                 </el-col>
             </el-row>
@@ -28,12 +31,12 @@
             <el-row :gutter="20">
                 <el-col :span="12">
                     <el-form-item label="手机号">
-                        <el-input v-model.trim="form.mobile" placeholder="请输入手机号"></el-input>
+                        <el-input v-model.trim="form.mobile" placeholder="请输入手机号" :disabled="globalReadonly"></el-input>
                     </el-form-item>
                 </el-col>
                 <el-col :span="12">
                     <el-form-item label="邮箱">
-                        <el-input v-model.trim="form.email" placeholder="请输入邮箱"></el-input>
+                        <el-input v-model.trim="form.email" placeholder="请输入邮箱" :disabled="globalReadonly"></el-input>
                     </el-form-item>
                 </el-col>
             </el-row>
@@ -109,6 +112,11 @@ import {useOrgStore} from "@/store/stores/orgStore";
 
 export default {
     name: "UpdateEmployee",
+    computed: {
+        globalReadonly() {
+            return !!(this.employee && this.employee.globalProfileEditable === false);
+        }
+    },
     props: {
         employee: {
             type: Object,

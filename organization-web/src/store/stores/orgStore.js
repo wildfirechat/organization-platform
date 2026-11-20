@@ -106,6 +106,17 @@ export const useOrgStore = defineStore('org', {
 
     async deleteEmployee({employeeId, destroyIMUser}) {
       await Api.deleteEmployee(employeeId, destroyIMUser);
+      this.getRootOrganizationsWithChildren()
+    },
+
+    async removeFromDepartment({employeeId, departmentId}) {
+      await Api.removeFromDepartment({employeeId, departmentId});
+      this.getRootOrganizationsWithChildren()
+    },
+
+    async leaveCompany({employeeId, companyId}) {
+      await Api.leaveCompany({employeeId, companyId});
+      this.getRootOrganizationsWithChildren()
     },
 
     async updateEmployee(employee) {

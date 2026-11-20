@@ -26,6 +26,8 @@
 </template>
 
 <script>
+import {useUserStore} from "@/store/stores/userStore";
+
 export default {
     name: 'AppSidebar',
     emits: ['brand-click'],
@@ -35,20 +37,28 @@ export default {
             default: false
         }
     },
-    data() {
-        return {
-            menus: [
-                {index: '/organization/departmentanduser', title: '成员与部门', icon: 'OfficeBuilding'},
-                {index: '/organization/executive', title: '高管管理', icon: 'Star'},
-                {index: '/organization/departmentanduser/import-member', title: '批量导入', icon: 'Upload'},
-                {index: '/organization/logs', title: '操作日志', icon: 'Tickets'}
-            ]
-        }
+    setup() {
+        const userStore = useUserStore();
+        return {userStore};
     },
     computed: {
         // 菜单里没有的子路由（如 /index）不高亮任何一项，而不是错误地高亮第一项
         activeIndex() {
             return this.$route.path;
+        },
+        // 菜单只负责展示，最终权限仍由服务端强制校验
+        menus() {
+            const menus = [
+                {index: '/organization/departmentanduser', title: '成员与部门', icon: 'OfficeBuilding'},
+                {index: '/organization/executive', title: '高管管理', icon: 'Star'},
+                {index: '/organization/departmentanduser/import-member', title: '批量导入', icon: 'Upload'},
+                {index: '/organization/logs', title: '操作日志', icon: 'Tickets'}
+            ];
+            if (this.userStore.superAdmin) {
+                menus.push({index: '/admin/admins', title: '管理员与权限', icon: 'UserFilled'});
+                menus.push({index: '/admin/client-settings', title: '客户端设置', icon: 'Setting'});
+            }
+            return menus;
         }
     }
 }

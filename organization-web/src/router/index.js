@@ -40,6 +40,16 @@ const routes = [
                 meta: {title: '操作日志'}
             },
             {
+                path: '/admin/admins',
+                component: () => import('../components/page/admin/AdminManage.vue'),
+                meta: {title: '管理员与权限'}
+            },
+            {
+                path: '/admin/client-settings',
+                component: () => import('../components/page/admin/ClientSettings.vue'),
+                meta: {title: '客户端设置'}
+            },
+            {
                 path: '/updatePwd',
                 component: () => import('../components/page/UpdatePwd.vue'),
                 meta: {title: '更新密码'}
