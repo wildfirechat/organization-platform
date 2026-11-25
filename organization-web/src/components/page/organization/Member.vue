@@ -118,7 +118,7 @@
                     </div>
 
                     <el-table ref="multipleTable" v-loading="loadingEmployees" :data="currentOrgEmployees"
-                              :empty-text="isUnassignedOrg ? '没有未分配员工' : '当前公司或部门没有直属员工'" class="member-table" height="100%"
+                              :empty-text="isUnassignedOrg ? '没有未分配员工' : '当前公司或部门没有直属员工'" class="member-table" :height="isUnassignedOrg ? 'calc(100% - 56px)' : '100%'"
                               @row-click="handleClickEmployee">
                         <el-table-column label="成员" min-width="200">
                             <template v-slot="scope">
@@ -179,6 +179,17 @@
                             </template>
                         </el-table-column>
                     </el-table>
+                    <div v-if="isUnassignedOrg && unassignedTotal > 0" class="unassigned-pagination">
+                        <el-pagination
+                            background
+                            layout="total, sizes, prev, pager, next"
+                            :current-page="unassignedPage + 1"
+                            :page-size="unassignedPageSize"
+                            :page-sizes="[10, 20, 50, 100]"
+                            :total="unassignedTotal"
+                            @current-change="handleUnassignedPageChange"
+                            @size-change="handleUnassignedSizeChange"/>
+                    </div>
                 </template>
 
                 <el-empty v-else-if="treeData.length > 0" description="请在左侧选择一个部门" :image-size="90"/>
@@ -362,6 +373,9 @@ export default {
             currentOrgEmployees: [],
             loadingEmployees: false,
             unassignedCount: 0,
+            unassignedTotal: 0,
+            unassignedPage: 0,
+            unassignedPageSize: 20,
 
             showDeleteEmployeeDialog: false,
             showUpdateDepartmentDialog: false,
@@ -486,7 +500,7 @@ export default {
                     unassigned: true,
                     memberCount: this.unassignedCount
                 };
-                await this.loadUnassignedEmployees();
+                await this.loadUnassignedEmployees(0, this.unassignedPageSize);
                 return;
             }
             this.currentOrg = data;
@@ -886,18 +900,36 @@ export default {
                 console.warn('load unassigned count failed', e);
             }
         },
-        async loadUnassignedEmployees() {
+        async loadUnassignedEmployees(page = this.unassignedPage, size = this.unassignedPageSize) {
             this.loadingEmployees = true;
             try {
-                const data = await api.queryUnassignedEmployees(0, 200);
+                const data = await api.queryUnassignedEmployees(page, size);
+                const total = (data && data.totalCount) || 0;
+                // 删除/调岗后当前页可能已越界，回退到最后一页
+                if (total > 0 && page > 0 && page * size >= total) {
+                    this.unassignedTotal = total;
+                    this.unassignedCount = total;
+                    this.loadingEmployees = false;
+                    await this.loadUnassignedEmployees(page - 1, size);
+                    return;
+                }
+                this.unassignedPage = page;
+                this.unassignedPageSize = size;
+                this.unassignedTotal = total;
+                this.unassignedCount = total;
                 this.currentOrgEmployees = (data && data.contents) || [];
-                this.unassignedCount = (data && data.totalCount) || 0;
                 if (this.currentOrg) {
-                    this.currentOrg.memberCount = this.unassignedCount;
+                    this.currentOrg.memberCount = total;
                 }
             } finally {
                 this.loadingEmployees = false;
             }
+        },
+        async handleUnassignedPageChange(page) {
+            await this.loadUnassignedEmployees(page - 1, this.unassignedPageSize);
+        },
+        async handleUnassignedSizeChange(size) {
+            await this.loadUnassignedEmployees(0, size);
         },
         async refreshUnassigned() {
             await this.loadUnassignedCount();
@@ -1118,6 +1150,13 @@ export default {
 .member-table {
     flex: 1;
     min-height: 0;
+}
+
+.unassigned-pagination {
+    display: flex;
+    justify-content: flex-end;
+    flex-shrink: 0;
+    padding: 10px 12px 0;
 }
 
 .member-table :deep(.el-table__row) {
