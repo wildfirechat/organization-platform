@@ -218,6 +218,16 @@ public class ApiController {
     }
 
     /**
+     * 删除组织前检查：子部门数、直属员工数、是否允许删除、员工去向。
+     * 前端据此展示确认文案，服务端删除时仍会再次校验。
+     */
+    @PostMapping(value = "organization/delete_info", produces = "application/json;charset=UTF-8")
+    public Object queryOrganizationDeleteInfo(@RequestBody OrganizationIdPojo idPojo) throws Exception {
+        LOG.info("Request: queryOrganizationDeleteInfo, id: {}", idPojo.id);
+        return mService.queryOrganizationDeleteInfo(idPojo.id);
+    }
+
+    /**
      * 删除组织
      *
      * @param idPojo
@@ -480,6 +490,15 @@ public class ApiController {
         Object result = mService.deleteExecutive(request.employeeId);
         recordOpLog("移除高管", "用户ID：" + request.employeeId, result);
         return result;
+    }
+
+    /**
+     * 未分配员工：没有任何有效组织关系（通常是历史删除组织遗留），管理后台用虚拟节点展示并处理
+     */
+    @PostMapping(value = "employee/unassigned", produces = "application/json;charset=UTF-8")
+    public Object queryUnassignedEmployees(@RequestBody PageRequestPojo request) throws Exception {
+        LOG.info("Request: queryUnassignedEmployees, page: {}, count: {}", request.page, request.count);
+        return mService.queryUnassignedEmployees(request.page, request.count);
     }
 
     /**

@@ -1285,34 +1285,70 @@ public class ServiceImpl implements Service {
             LOG.warn("Delete organization failed - not exist: {}", id);
             return RestResult.error(ERROR_NOT_EXIST);
         }
+        OrganizationEntity organization = optional.get();
+
+        // 1. 有下级部门时不允许删除（必须先处理下级部门）
         List<OrganizationEntity> subEntities = organizationEntityRepository.findAllByParentId(id);
         if (!subEntities.isEmpty()) {
             LOG.warn("Delete organization failed - has children: {}", id);
             return RestResult.error(ERROR_OGR_CHILD_NOT_EMPTY);
         }
 
-        // 删除根组织时，删除所有员工
-        // TODO
-
-        // 删除组织时，将员工移动父组织
-        if (optional.get().parentId > 0) {
-            List<EmployeeEntity> employees = employeeEntityRepository.findByOrganizationId(optional.get().id);
+        // 2. 直属员工处理：公司（根节点）有员工直接拒绝；普通部门把员工安全上移到父部门
+        List<EmployeeEntity> employees = employeeEntityRepository.findByOrganizationId(id);
+        int movedEmployees = 0;
+        if (organization.parentId == 0) {
+            if (!employees.isEmpty()) {
+                LOG.warn("Delete company rejected - has {} employees: {}", employees.size(), id);
+                return RestResult.result(ERROR_ORGANIZATION_HAS_EMPLOYEES,
+                        "公司「" + organization.name + "」下还有 " + employees.size()
+                                + " 名员工，不能删除；请先移出、调岗或删除员工");
+            }
+        } else {
             for (EmployeeEntity employee : employees) {
-                moveEmployee(employee.employeeId, Collections.singletonList(optional.get().parentId));
+                List<Integer> remainingDepartments = new ArrayList<>();
+                for (RelationshipEntity relationship : relationshipEntityRepository.getEmployeeRelationships(employee.employeeId)) {
+                    if (!relationship.bottom || relationship.organizationId == id) {
+                        continue;
+                    }
+                    if (organizationEntityRepository.findById(relationship.organizationId).isPresent()) {
+                        remainingDepartments.add(relationship.organizationId);
+                    }
+                }
+                // 员工只属于被删部门时，移动到父部门；否则只移除该部门关系，保留其它部门任职
+                if (remainingDepartments.isEmpty()) {
+                    remainingDepartments.add(organization.parentId);
+                }
+                RelationshipSync sync = rebuildEmployeeRelationships(employee.employeeId, remainingDepartments);
+                syncEmployeeGroups(employee.employeeId, sync);
+                Optional<EmployeeEntity> current = employeeEntityRepository.findById(employee.employeeId);
+                if (current.isPresent()) {
+                    EmployeeEntity entity = current.get();
+                    entity.organizationId = remainingDepartments.get(0);
+                    entity.updateDt = System.currentTimeMillis();
+                    employeeEntityRepository.save(entity);
+                }
+                movedEmployees++;
             }
         }
 
-        if (!StringUtils.isNullOrEmpty(optional.get().groupId)) {
+        // 3. 解散部门群
+        if (!StringUtils.isNullOrEmpty(organization.groupId)) {
             try {
-                GroupAdmin.dismissGroup(mAdminId, optional.get().groupId, null, null);
+                GroupAdmin.dismissGroup(mAdminId, organization.groupId, null, null);
             } catch (Exception e) {
-                LOG.error("Dismiss group failed, groupId: {}, error: {}", optional.get().groupId, e.getMessage(), e);
+                LOG.error("Dismiss group failed, groupId: {}, error: {}", organization.groupId, e.getMessage(), e);
                 throw new IMServerException();
             }
         }
+
+        // 4. 删除组织，并做一次悬挂关系兜底清理
         organizationEntityRepository.deleteById(id);
-        LOG.info("Organization deleted successfully, id: {}", id);
-        return RestResult.ok(null);
+        cleanupDanglingRelationships();
+        LOG.info("Organization deleted successfully, id: {}, movedEmployees: {}", id, movedEmployees);
+        Map<String, Object> result = new HashMap<>();
+        result.put("movedEmployees", movedEmployees);
+        return RestResult.ok(result);
     }
 
     @Override
@@ -1853,27 +1889,35 @@ public class ServiceImpl implements Service {
         previousOrganizationIds.forEach(this::updateOrganizationMemberCount);
         afterOrganizationIds.forEach(this::updateOrganizationMemberCount);
 
-        //退出的组织退出群组
+        //退出的组织退出群组（组织可能已被删除，不能直接 .get()）
         previousOrganizationIds.forEach(integer -> {
-            try {
-                OrganizationEntity organizationEntity = organizationEntityRepository.findById(integer).get();
-                if (!StringUtils.isNullOrEmpty(organizationEntity.groupId)) {
+            Optional<OrganizationEntity> organizationOptional = organizationEntityRepository.findById(integer);
+            if (!organizationOptional.isPresent()) {
+                return;
+            }
+            OrganizationEntity organizationEntity = organizationOptional.get();
+            if (!StringUtils.isNullOrEmpty(organizationEntity.groupId)) {
+                try {
                     quitGroup(organizationEntity.groupId, Arrays.asList(employeeId));
+                } catch (IMServerException e) {
+                    LOG.warn("quit group failed when moving employee {}: {}", employeeId, e.getMessage());
                 }
-            } catch (IMServerException e) {
-                e.printStackTrace();
             }
         });
 
         //新加入的组织加入群组
         afterOrganizationIds.forEach(integer -> {
-            try {
-                OrganizationEntity organizationEntity = organizationEntityRepository.findById(integer).get();
-                if (!StringUtils.isNullOrEmpty(organizationEntity.groupId)) {
+            Optional<OrganizationEntity> organizationOptional = organizationEntityRepository.findById(integer);
+            if (!organizationOptional.isPresent()) {
+                return;
+            }
+            OrganizationEntity organizationEntity = organizationOptional.get();
+            if (!StringUtils.isNullOrEmpty(organizationEntity.groupId)) {
+                try {
                     addGroup(organizationEntity.groupId, organizationEntity.managerId, Arrays.asList(employeeId));
+                } catch (IMServerException e) {
+                    LOG.warn("join group failed when moving employee {}: {}", employeeId, e.getMessage());
                 }
-            } catch (IMServerException e) {
-                e.printStackTrace();
             }
         });
 
@@ -1949,8 +1993,8 @@ public class ServiceImpl implements Service {
         //删除员工信息
         employeeEntityRepository.deleteById(employeeId);
 
-        //同时从高管名单移除，避免留下孤儿记录
-        executiveRepository.deleteById(employeeId);
+        //同时从高管名单移除，避免留下孤儿记录（记录可能本来就不存在，不能直接 deleteById）
+        executiveRepository.findById(employeeId).ifPresent(executiveRepository::delete);
 
         //删除员工的所有关系
         relationshipEntityRepository.deleteAll(entities);
@@ -1958,14 +2002,18 @@ public class ServiceImpl implements Service {
         //更新组织成员数
         orgIds.forEach(this::updateOrganizationMemberCount);
 
-        //退出组织的群组
+        //退出组织的群组（组织可能已被删除，不能直接 .get()）
         orgIds.forEach(integer -> {
-            OrganizationEntity organization = organizationEntityRepository.findById(integer).get();
+            Optional<OrganizationEntity> organizationOptional = organizationEntityRepository.findById(integer);
+            if (!organizationOptional.isPresent()) {
+                return;
+            }
+            OrganizationEntity organization = organizationOptional.get();
             if (!StringUtils.isNullOrEmpty(organization.groupId)) {
                 try {
                     quitGroup(organization.groupId, Arrays.asList(employeeId));
                 } catch (IMServerException e) {
-                    e.printStackTrace();
+                    LOG.warn("quit group failed when deleting employee {}: {}", employeeId, e.getMessage());
                 }
             }
         });
@@ -2101,7 +2149,7 @@ public class ServiceImpl implements Service {
         if (employeeId == null || employeeId.trim().isEmpty()) {
             return RestResult.error(ERROR_INVALID_PARAMETER);
         }
-        executiveRepository.deleteById(employeeId);
+        executiveRepository.findById(employeeId).ifPresent(executiveRepository::delete);
         return RestResult.ok(null);
     }
 
@@ -3007,4 +3055,175 @@ public class ServiceImpl implements Service {
             updateOrganizationMemberCount(organization.id);
         }
     }
+
+    // ------------------------------------------------------------------ 删除组织 / 未分配员工
+
+    @Override
+    public RestResult queryOrganizationDeleteInfo(int id) {
+        Optional<OrganizationEntity> optional = organizationEntityRepository.findById(id);
+        if (!optional.isPresent()) {
+            return RestResult.error(ERROR_NOT_EXIST);
+        }
+        OrganizationEntity organization = optional.get();
+        List<OrganizationEntity> children = organizationEntityRepository.findAllByParentId(id);
+        long employeeCount = relationshipEntityRepository.countDirectMembers(id);
+        boolean isCompany = organization.parentId == 0;
+
+        OrganizationDeleteInfoPojo info = new OrganizationDeleteInfoPojo();
+        info.id = id;
+        info.name = organization.name;
+        info.isCompany = isCompany;
+        info.parentId = organization.parentId;
+        info.childCount = children.size();
+        info.employeeCount = (int) employeeCount;
+        if (organization.parentId > 0) {
+            organizationEntityRepository.findById(organization.parentId)
+                    .ifPresent(parent -> info.parentName = parent.name);
+        }
+        if (info.childCount > 0) {
+            info.canDelete = false;
+            info.message = "该组织下还有 " + info.childCount + " 个下级部门，请先删除下级部门";
+        } else if (isCompany && info.employeeCount > 0) {
+            info.canDelete = false;
+            info.message = "公司下还有 " + info.employeeCount + " 名员工，不能删除；请先移出、调岗或删除员工";
+        } else if (isCompany) {
+            info.canDelete = true;
+            info.message = "确定删除公司「" + organization.name + "」吗？";
+        } else if (info.employeeCount > 0) {
+            info.canDelete = true;
+            info.message = "该部门下 " + info.employeeCount + " 名员工将移动到上级部门「"
+                    + (info.parentName == null ? "" : info.parentName) + "」，是否继续？";
+        } else {
+            info.canDelete = true;
+            info.message = "确定删除部门「" + organization.name + "」吗？";
+        }
+        return RestResult.ok(info);
+    }
+
+    @Override
+    public RestResult queryUnassignedEmployees(int page, int count) {
+        if (page < 0) {
+            page = 0;
+        }
+        if (count <= 0 || count > 200) {
+            count = 20;
+        }
+        Page<EmployeeEntity> entityPage = employeeEntityRepository
+                .findUnassignedEmployees(PageRequest.of(page, count));
+        PageResponse<EmployeePojo> response = new PageResponse<>();
+        response.totalCount = (int) entityPage.getTotalElements();
+        response.totalPages = entityPage.getTotalPages();
+        response.currentPage = page;
+        response.contents = new ArrayList<>();
+        Set<String> executiveIds = executiveIds();
+        entityPage.getContent().forEach(entity -> response.contents.add(convertEmployee(entity, executiveIds)));
+        return RestResult.ok(response);
+    }
+
+    /**
+     * 按给定的“直接部门集合”重建员工组织关系（祖先链自动补齐）。
+     * 用于删除部门/修复未分配员工：只动该员工的关系，不再使用“替换全部关系”的 moveEmployee 语义。
+     */
+    private RelationshipSync rebuildEmployeeRelationships(String employeeId, List<Integer> directDepartmentIds) throws Exception {
+        List<RelationshipEntity> oldRelationships = relationshipEntityRepository.getEmployeeRelationships(employeeId);
+        Set<Integer> oldOrgIds = new HashSet<>();
+        oldRelationships.forEach(relationship -> oldOrgIds.add(relationship.organizationId));
+        relationshipEntityRepository.deleteAll(oldRelationships);
+
+        Set<Integer> newOrgIds = new LinkedHashSet<>();
+        Set<String> insertedKeys = new HashSet<>();
+        long now = System.currentTimeMillis();
+        for (Integer departmentId : directDepartmentIds) {
+            OrganizationEntity department = organizationEntityRepository.findById(departmentId).orElse(null);
+            if (department == null) {
+                continue;
+            }
+            List<OrganizationEntity> chain = new ArrayList<>(getAncestorOrganization(departmentId));
+            chain.add(department);
+            int parentOrgId = 0;
+            for (int depth = 0; depth < chain.size(); depth++) {
+                OrganizationEntity org = chain.get(depth);
+                newOrgIds.add(org.id);
+                boolean bottom = depth == chain.size() - 1;
+                String key = org.id + ":" + depth + ":" + bottom;
+                if (!insertedKeys.add(key)) {
+                    parentOrgId = org.id;
+                    continue;
+                }
+                RelationshipEntity relationship = new RelationshipEntity();
+                relationship.employeeId = employeeId;
+                relationship.organizationId = org.id;
+                relationship.depth = depth;
+                relationship.parentOrganizationId = parentOrgId;
+                relationship.bottom = bottom;
+                relationship.createDt = now;
+                relationship.updateDt = now;
+                try {
+                    relationshipEntityRepository.save(relationship);
+                } catch (Exception e) {
+                    LOG.debug("duplicate relationship skipped: {}", key);
+                }
+                parentOrgId = org.id;
+            }
+        }
+        Set<Integer> union = new HashSet<>(oldOrgIds);
+        union.addAll(newOrgIds);
+        union.forEach(this::updateOrganizationMemberCount);
+
+        RelationshipSync sync = new RelationshipSync();
+        sync.oldOrgIds = oldOrgIds;
+        sync.newOrgIds = newOrgIds;
+        return sync;
+    }
+
+    /** 员工组织变化后同步部门群（只处理差异，组织可能已删除） */
+    private void syncEmployeeGroups(String employeeId, RelationshipSync sync) {
+        for (Integer orgId : sync.oldOrgIds) {
+            if (sync.newOrgIds.contains(orgId)) {
+                continue;
+            }
+            organizationEntityRepository.findById(orgId).ifPresent(organization -> {
+                if (!StringUtils.isNullOrEmpty(organization.groupId)) {
+                    try {
+                        quitGroup(organization.groupId, Arrays.asList(employeeId));
+                    } catch (Exception e) {
+                        LOG.warn("quit group failed, org {}: {}", orgId, e.getMessage());
+                    }
+                }
+            });
+        }
+        for (Integer orgId : sync.newOrgIds) {
+            if (sync.oldOrgIds.contains(orgId)) {
+                continue;
+            }
+            organizationEntityRepository.findById(orgId).ifPresent(organization -> {
+                if (!StringUtils.isNullOrEmpty(organization.groupId)) {
+                    try {
+                        addGroup(organization.groupId, organization.managerId, Arrays.asList(employeeId));
+                    } catch (Exception e) {
+                        LOG.warn("join group failed, org {}: {}", orgId, e.getMessage());
+                    }
+                }
+            });
+        }
+    }
+
+    /** 兜底清理指向已删除组织的悬挂关系（历史数据/异常删除后） */
+    private void cleanupDanglingRelationships() {
+        try {
+            List<RelationshipEntity> dangling = relationshipEntityRepository.findDanglingRelationships();
+            if (dangling != null && !dangling.isEmpty()) {
+                relationshipEntityRepository.deleteAll(dangling);
+                LOG.warn("cleaned {} dangling relationships", dangling.size());
+            }
+        } catch (Exception e) {
+            LOG.warn("cleanup dangling relationships failed: {}", e.getMessage());
+        }
+    }
+
+    private static class RelationshipSync {
+        Set<Integer> oldOrgIds;
+        Set<Integer> newOrgIds;
+    }
+
 }
