@@ -6,12 +6,12 @@
                     <span class="pk-pane-title">组织架构</span>
                 </div>
                 <el-scrollbar class="pk-pane-body">
-                    <el-tree :data="rootOrganizations"
+                    <el-tree :data="treeData"
                              ref="tree"
                              :props="treeDefaultProps"
                              :expand-on-click-node="false"
                              show-checkbox
-                             node-key="employeeId"
+                             node-key="_treeKey"
                              check-on-click-node
                              :default-checked-keys="initialCheckedMembers"
                              @check-change="onCheckChange"
@@ -112,24 +112,33 @@ export default {
                 disabled: (data) => !data.showCheckbox,
             },
             checkedMembers: [],
+            // 打开弹窗时固定一份树数据快照：
+            // 不要在 computed 里持续返回新数组，否则懒加载更新子节点时 el-tree 的 data 变化会重建整棵树、丢失展开状态
+            treeData: [],
         }
     },
 
-    computed: {
-        rootOrganizations() {
-            const roots = this.orgStore.rootOrganizations || [];
-            if (this.companyId > 0) {
-                return roots.filter(o => o.id === this.companyId);
-            }
-            return roots;
-        }
-    },
-
-    mounted() {
-        this.$refs.tree.setCheckedNodes(this.initialCheckedMembers);
+    async mounted() {
+        await this.loadTreeSnapshot();
+        const checked = (this.initialCheckedMembers || []).map(member => ({
+            ...member,
+            _treeKey: 'emp_' + member.employeeId
+        }));
+        this.$refs.tree.setCheckedNodes(checked);
     },
 
     methods: {
+        async loadTreeSnapshot() {
+            if (!this.orgStore.rootOrganizationsLoaded) {
+                try {
+                    await this.orgStore.getRootOrganizationsWithChildren();
+                } catch (e) {
+                    console.error('load organizations failed', e);
+                }
+            }
+            const roots = this.orgStore.rootOrganizations || [];
+            this.treeData = this.companyId > 0 ? roots.filter(o => o.id === this.companyId) : roots.slice();
+        },
         handleNodeClick(data) {
             this.currentOrg = data;
         },

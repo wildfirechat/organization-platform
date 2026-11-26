@@ -25,5 +25,6 @@ export default class Employee {
 
     buildRenderData() {
         this.label = this.name;
+        this._treeKey = 'emp_' + this.employeeId;
     }
 }
