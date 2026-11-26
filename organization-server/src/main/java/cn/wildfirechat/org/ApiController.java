@@ -33,6 +33,9 @@ public class ApiController {
     @Autowired
     private cn.wildfirechat.org.config.SystemConfigService systemConfigService;
 
+    @Autowired
+    private cn.wildfirechat.org.robot.CompanyRobotService companyRobotService;
+
     private void recordOpLog(String operation, String value, Object result) {
         recordOpLog(operation, value, result, 0, null, null);
     }
@@ -96,6 +99,13 @@ public class ApiController {
     /*
     获取当前用户ID，管理后台和客户端都可以使用
      */
+    /** 客户端获取某公司的机器人列表（按 sort 升序） */
+    @PostMapping(value = "company/robots", produces = "application/json;charset=UTF-8")
+    public Object companyRobots(@RequestBody CompanyRobotRequest request) {
+        LOG.info("Request: company robots, companyId: {}", request == null ? 0 : request.companyId);
+        return companyRobotService.listForClient(request);
+    }
+
     @GetMapping(value = "account", produces = "application/json;charset=UTF-8")
     public Object getAccount() {
         LOG.info("Request: getAccount");

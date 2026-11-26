@@ -5,6 +5,7 @@ import cn.wildfirechat.org.exception.ScopeDeniedException;
 import cn.wildfirechat.org.pojo.AdminSaveRequest;
 import cn.wildfirechat.org.pojo.ClientVisibilityPojo;
 import cn.wildfirechat.org.pojo.CompanySaveRequest;
+import cn.wildfirechat.org.pojo.CompanyRobotRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,6 +25,8 @@ public class AdminController {
 
     @Autowired
     private AdminManageService adminManageService;
+    @Autowired
+    private cn.wildfirechat.org.robot.CompanyRobotService companyRobotService;
 
     @ResponseBody
     @ExceptionHandler(ScopeDeniedException.class)
@@ -37,6 +40,35 @@ public class AdminController {
     public Object handleException(Exception e) {
         LOG.error("handleException: {}", e.getLocalizedMessage(), e);
         return RestResult.error(RestResult.RestCode.ERROR_SERVER_ERROR);
+    }
+
+    // ------------------------------------------------------------------ 公司机器人列表
+
+    @PostMapping(value = "company_robots/list", produces = "application/json;charset=UTF-8")
+    public Object listCompanyRobots(@RequestBody CompanyRobotRequest request) {
+        LOG.info("Request: listCompanyRobots, companyId: {}", request == null ? 0 : request.companyId);
+        return companyRobotService.listForAdmin(request);
+    }
+
+    @PostMapping(value = "company_robots/add", produces = "application/json;charset=UTF-8")
+    public Object addCompanyRobot(@RequestBody CompanyRobotRequest request) {
+        LOG.info("Request: addCompanyRobot, companyId: {}, robotId: {}",
+                request == null ? 0 : request.companyId, request == null ? null : request.robotId);
+        return companyRobotService.add(request);
+    }
+
+    @PostMapping(value = "company_robots/delete", produces = "application/json;charset=UTF-8")
+    public Object deleteCompanyRobot(@RequestBody CompanyRobotRequest request) {
+        LOG.info("Request: deleteCompanyRobot, companyId: {}, robotId: {}",
+                request == null ? 0 : request.companyId, request == null ? null : request.robotId);
+        return companyRobotService.delete(request);
+    }
+
+    @PostMapping(value = "company_robots/sort", produces = "application/json;charset=UTF-8")
+    public Object sortCompanyRobots(@RequestBody CompanyRobotRequest request) {
+        LOG.info("Request: sortCompanyRobots, companyId: {}, robotIds: {}",
+                request == null ? 0 : request.companyId, request == null ? null : request.robotIds);
+        return companyRobotService.sort(request);
     }
 
     @GetMapping(value = "me", produces = "application/json;charset=UTF-8")

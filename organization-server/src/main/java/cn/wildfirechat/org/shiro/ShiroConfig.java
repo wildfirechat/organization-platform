@@ -101,6 +101,8 @@ public class ShiroConfig {
         filterChainDefinitionMap.put("/api/executive/list", "perms[user:admin]");
         filterChainDefinitionMap.put("/api/executive/add", "perms[user:admin]");
         filterChainDefinitionMap.put("/api/executive/delete", "perms[user:admin]");
+        // 客户端获取公司机器人列表（只读）
+        filterChainDefinitionMap.put("/api/company/robots", "perms[user:view]");
         // 今日使用情况是只读查询，给到 view 权限即可
         filterChainDefinitionMap.put("/api/usage/today", "perms[user:view]");
         filterChainDefinitionMap.put("/api/usage/today/export", "perms[user:view]");

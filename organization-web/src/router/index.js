@@ -30,6 +30,11 @@ const routes = [
                 meta: {title: '高管管理'}
             },
             {
+                path: '/organization/company-robot',
+                component: () => import('../components/page/organization/CompanyRobot.vue'),
+                meta: {title: '机器人管理'}
+            },
+            {
                 path: '/organization/departmentanduser/import-member',
                 component: () => import('../components/page/organization/ImportMember.vue'),
                 meta: {title: '批量导入成员'}

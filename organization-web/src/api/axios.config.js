@@ -34,7 +34,7 @@ instance.interceptors.response.use(response => {
         }
         ElMessage.error(message);
 
-        return Promise.reject({code});
+        return Promise.reject({code, message});
     }
     return result
 });

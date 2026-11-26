@@ -141,6 +141,23 @@ export default {
         return axios.post('/executive/delete', {companyId, employeeId});
     },
 
+    // ------------------------------------------------------------------ 公司机器人
+    async listCompanyRobots(companyId) {
+        return axios.post('/admin/company_robots/list', {companyId});
+    },
+
+    async addCompanyRobot(companyId, robotId) {
+        return axios.post('/admin/company_robots/add', {companyId, robotId});
+    },
+
+    async deleteCompanyRobot(companyId, robotId) {
+        return axios.post('/admin/company_robots/delete', {companyId, robotId});
+    },
+
+    async sortCompanyRobots(companyId, robotIds) {
+        return axios.post('/admin/company_robots/sort', {companyId, robotIds});
+    },
+
     // ------------------------------------------------------------------ 多公司 / 管理员
     async getAdminMe() {
         return axios.get('/admin/me');
