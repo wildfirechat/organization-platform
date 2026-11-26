@@ -79,7 +79,7 @@
             width="760px">
             <el-alert type="error" :closable="false" show-icon
                       title="存在非法数据，本次未导入任何数据"
-                      :description="`共 ${errorTotal} 条错误，请按行号修正后重新上传`"/>
+                      :description="precheckSummary"/>
             <el-table :data="precheckErrors" height="380" class="fail-table" empty-text="暂无错误明细">
                 <el-table-column prop="rowNo" label="Excel 行号" width="110" align="center"/>
                 <el-table-column prop="column" label="字段" width="140"/>
@@ -155,6 +155,13 @@ export default {
     },
 
     computed: {
+        // 预检失败时优先展示后端汇总（包含总错误数和明细截断说明）
+        precheckSummary() {
+            if (this.job && this.job.errorMessage) {
+                return this.job.errorMessage;
+            }
+            return `共 ${this.errorTotal} 条错误，请按行号修正后重新上传`;
+        },
         progressPercentage() {
             if (!this.job.total) {
                 return 0;

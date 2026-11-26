@@ -10,6 +10,7 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.io.File;
@@ -58,8 +59,15 @@ public class ImportPrecheck {
     @Autowired
     private OrganizationTreeCache organizationTreeCache;
 
+    /** 一次查询 IN 的元素个数，避免 10W 行导入时 SQL 占位符过多/超长 */
+    private static final int QUERY_BATCH_SIZE = 1000;
+
+    /** 导入预检最多保存的错误明细条数（总错误数仍会完整统计） */
+    @Value("${organization.import.max-error-details:2000}")
+    private int maxErrorDetails = PrecheckResult.DEFAULT_MAX_ERROR_DETAILS;
+
     public PrecheckResult validate(File file, ScopeContext scope) {
-        PrecheckResult result = new PrecheckResult();
+        PrecheckResult result = new PrecheckResult(maxErrorDetails);
         Map<String, OrganizationEntity> existingOrganizations = buildExistingOrganizationPaths();
         Map<String, Integer> existingRootIdByCompanyName = new HashMap<>();
         for (OrganizationEntity entity : organizationTreeCache.all()) {
@@ -90,7 +98,10 @@ public class ImportPrecheck {
                     continue;
                 }
                 if (rowIndex == 2) {
-                    validateHeader(row, result);
+                    if (!validateHeader(row, result)) {
+                        // 表头/模板错误时继续逐行校验没有意义，直接结束，避免产生海量重复错误
+                        return result;
+                    }
                     continue;
                 }
                 ImportRow data = parseRow(row, rowIndex, result);
@@ -156,10 +167,10 @@ public class ImportPrecheck {
 
     // ------------------------------------------------------------------ 解析与字段校验
 
-    private void validateHeader(Row row, PrecheckResult result) {
+    private boolean validateHeader(Row row, PrecheckResult result) {
         if (row == null) {
             result.addError(2, "表头", "缺少表头行，请使用最新模板");
-            return;
+            return false;
         }
         List<String> headers = new ArrayList<>();
         for (int i = 0; i < COLUMN_COUNT; i++) {
@@ -168,7 +179,9 @@ public class ImportPrecheck {
         if (!headers.get(0).contains("用户") || !headers.get(1).contains("姓名")
                 || !headers.get(2).contains("手机") || !headers.get(4).contains("部门")) {
             result.addError(2, "表头", "表头不正确，请下载并使用最新导入模板（不要增删列）");
+            return false;
         }
+        return true;
     }
 
     private ImportRow parseRow(Row row, int rowNo, PrecheckResult result) {
@@ -397,24 +410,24 @@ public class ImportPrecheck {
             }
         }
         Map<String, EmployeeEntity> byMobile = new HashMap<>();
-        if (!mobiles.isEmpty()) {
-            for (EmployeeEntity employee : employeeEntityRepository.findByMobileIn(mobiles)) {
+        for (List<String> batch : partition(new ArrayList<>(mobiles))) {
+            for (EmployeeEntity employee : employeeEntityRepository.findByMobileIn(batch)) {
                 if (employee.mobile != null) {
                     byMobile.put(employee.mobile, employee);
                 }
             }
         }
         Map<String, EmployeeEntity> byEmail = new HashMap<>();
-        if (!emails.isEmpty()) {
-            for (EmployeeEntity employee : employeeEntityRepository.findByEmailIn(emails)) {
+        for (List<String> batch : partition(new ArrayList<>(emails))) {
+            for (EmployeeEntity employee : employeeEntityRepository.findByEmailIn(batch)) {
                 if (employee.email != null) {
                     byEmail.put(employee.email, employee);
                 }
             }
         }
         Map<String, EmployeeEntity> byId = new HashMap<>();
-        if (!userIds.isEmpty()) {
-            for (EmployeeEntity employee : employeeEntityRepository.findAllById(userIds)) {
+        for (List<String> batch : partition(new ArrayList<>(userIds))) {
+            for (EmployeeEntity employee : employeeEntityRepository.findAllById(batch)) {
                 byId.put(employee.employeeId, employee);
             }
         }
@@ -461,6 +474,8 @@ public class ImportPrecheck {
 
     private void validateJobNumbersInDatabase(PrecheckResult result,
                                               Map<String, Integer> existingRootIdByCompanyName) {
+        // 按公司分组后批量查，避免 10W 行时逐行 SQL
+        Map<Integer, List<ImportRow>> rowsByCompany = new LinkedHashMap<>();
         for (ImportRow row : result.rows) {
             if (isBlank(row.jobNumber) || row.leafPaths.isEmpty()) {
                 continue;
@@ -470,13 +485,37 @@ public class ImportPrecheck {
             if (companyId == null || companyId <= 0) {
                 continue; // 新公司，库内不会有工号冲突
             }
-            Optional<EmploymentEntity> existing = employmentRepository
-                    .findByCompanyIdAndJobNumberAndStatus(companyId, row.jobNumber, EmploymentEntity.STATUS_ACTIVE);
-            if (existing.isPresent() && (row.existingEmployeeId == null
-                    || !existing.get().employeeId.equals(row.existingEmployeeId))) {
-                result.addError(row.rowNo, "工号", "该公司内工号已被占用：" + row.jobNumber);
+            rowsByCompany.computeIfAbsent(companyId, key -> new ArrayList<>()).add(row);
+        }
+        for (Map.Entry<Integer, List<ImportRow>> entry : rowsByCompany.entrySet()) {
+            int companyId = entry.getKey();
+            List<ImportRow> rows = entry.getValue();
+            Set<String> jobNumbers = new HashSet<>();
+            for (ImportRow row : rows) {
+                jobNumbers.add(row.jobNumber);
+            }
+            Map<String, String> ownerByJobNumber = new HashMap<>();
+            for (List<String> batch : partition(new ArrayList<>(jobNumbers))) {
+                for (EmploymentEntity employment : employmentRepository
+                        .findByCompanyIdAndStatusAndJobNumberIn(companyId, EmploymentEntity.STATUS_ACTIVE, batch)) {
+                    ownerByJobNumber.put(employment.jobNumber, employment.employeeId);
+                }
+            }
+            for (ImportRow row : rows) {
+                String owner = ownerByJobNumber.get(row.jobNumber);
+                if (owner != null && (row.existingEmployeeId == null || !owner.equals(row.existingEmployeeId))) {
+                    result.addError(row.rowNo, "工号", "该公司内工号已被占用：" + row.jobNumber);
+                }
             }
         }
+    }
+
+    private List<List<String>> partition(List<String> values) {
+        List<List<String>> result = new ArrayList<>();
+        for (int i = 0; i < values.size(); i += QUERY_BATCH_SIZE) {
+            result.add(values.subList(i, Math.min(i + QUERY_BATCH_SIZE, values.size())));
+        }
+        return result;
     }
 
     private Map<String, OrganizationEntity> buildExistingOrganizationPaths() {

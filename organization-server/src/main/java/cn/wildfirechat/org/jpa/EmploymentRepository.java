@@ -23,6 +23,10 @@ public interface EmploymentRepository extends CrudRepository<EmploymentEntity, E
 
     Optional<EmploymentEntity> findByCompanyIdAndJobNumberAndStatus(int companyId, String jobNumber, int status);
 
+    @Query("select e from EmploymentEntity e where e.companyId = ?1 and e.status = ?2 and e.jobNumber in ?3")
+    java.util.List<EmploymentEntity> findByCompanyIdAndStatusAndJobNumberIn(int companyId, int status,
+                                                                           java.util.Collection<String> jobNumbers);
+
     @Query("select count(e) from EmploymentEntity e where e.employeeId = ?1 and e.status = 0")
     long countActiveByEmployee(String employeeId);
 

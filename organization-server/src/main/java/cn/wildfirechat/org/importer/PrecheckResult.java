@@ -8,9 +8,10 @@ import java.util.Map;
 /** 整文件预检结果：全部错误 + 可执行的组织/人员计划 */
 public class PrecheckResult {
 
-    /** 预检最多收集的错误条数，避免超大文件把响应和库打爆 */
-    public static final int MAX_ERRORS = 2000;
+    /** 默认最多保存的错误明细条数，可通过 organization.import.max-error-details 配置 */
+    public static final int DEFAULT_MAX_ERROR_DETAILS = 2000;
 
+    /** 实际保存的错误明细（最多 maxErrorDetails 条） */
     public final List<ImportError> errors = new ArrayList<>();
     public final List<ImportRow> rows = new ArrayList<>();
     /** 组织计划：完整路径 -> 计划 */
@@ -19,14 +20,28 @@ public class PrecheckResult {
     public final Map<String, Integer> managerByPath = new LinkedHashMap<>();
     /** 总数据行数（不含空行） */
     public int totalRows;
+    /** 预检错误总条数（不受明细上限影响，可能大于 errors.size()） */
+    public int totalErrorCount;
+    /** 是否因为超过明细上限而截断 */
     public boolean truncated;
+    /** 本次允许保存的最大错误明细条数 */
+    public final int maxErrorDetails;
+
+    public PrecheckResult() {
+        this(DEFAULT_MAX_ERROR_DETAILS);
+    }
+
+    public PrecheckResult(int maxErrorDetails) {
+        this.maxErrorDetails = maxErrorDetails > 0 ? maxErrorDetails : DEFAULT_MAX_ERROR_DETAILS;
+    }
 
     public boolean hasErrors() {
-        return !errors.isEmpty();
+        return totalErrorCount > 0;
     }
 
     public void addError(int rowNo, String column, String reason) {
-        if (errors.size() >= MAX_ERRORS) {
+        totalErrorCount++;
+        if (errors.size() >= maxErrorDetails) {
             truncated = true;
             return;
         }

@@ -2993,15 +2993,17 @@ public class ServiceImpl implements Service {
         cn.wildfirechat.org.importer.PrecheckResult precheck = importPrecheck.validate(tempFile, importScope);
         saveImportErrors(job.getJobId(), precheck.errors);
         job.setTotal(precheck.totalRows);
-        job.setFailCount(precheck.errors.size());
+        job.setFailCount(precheck.totalErrorCount);
         job.setSuccessCount(0);
-        job.updateProgress(0, 0, precheck.errors.size());
+        job.updateProgress(0, 0, precheck.totalErrorCount);
         syncJobToDb(job);
         if (precheck.hasErrors()) {
-            String message = "预检未通过，共 " + precheck.errors.size() + " 条错误"
-                    + (precheck.truncated ? "（仅保留前 " + cn.wildfirechat.org.importer.PrecheckResult.MAX_ERRORS + " 条）" : "")
+            String message = "预检未通过，共 " + precheck.totalErrorCount + " 条错误"
+                    + (precheck.truncated
+                    ? "（明细仅保存前 " + precheck.maxErrorDetails + " 条）" : "")
                     + "，本次未导入任何数据";
-            LOG.warn("import precheck failed, job: {}, errors: {}", job.getJobId(), precheck.errors.size());
+            LOG.warn("import precheck failed, job: {}, totalErrors: {}, savedDetails: {}",
+                    job.getJobId(), precheck.totalErrorCount, precheck.errors.size());
             return RestResult.result(ERROR_INVALID_PARAMETER, message);
         }
 
@@ -3020,9 +3022,11 @@ public class ServiceImpl implements Service {
         cn.wildfirechat.org.importer.PrecheckResult recheck = importPrecheck.validate(tempFile, freshScope);
         if (recheck.hasErrors()) {
             saveImportErrors(job.getJobId(), recheck.errors);
-            job.setFailCount(recheck.errors.size());
+            job.setFailCount(recheck.totalErrorCount);
             syncJobToDb(job);
-            return RestResult.result(ERROR_NO_RIGHT, "执行前复检未通过（权限或数据已变化），本次未导入任何数据");
+            return RestResult.result(ERROR_NO_RIGHT,
+                    "执行前复检未通过（权限或数据已变化），共 " + recheck.totalErrorCount
+                            + " 条错误，本次未导入任何数据");
         }
         job.setTotal(recheck.rows.size());
         job.setFailCount(0);

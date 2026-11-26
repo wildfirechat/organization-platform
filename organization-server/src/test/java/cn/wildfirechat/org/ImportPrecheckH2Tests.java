@@ -226,6 +226,8 @@ class ImportPrecheckH2Tests {
                 row("u1", "张三", "13800000009", "预检测试公司/技术中心/研发部", "否")));
         PrecheckResult result = importPrecheck.validate(file, ScopeContext.platform(false));
         assertTrue(result.errors.stream().anyMatch(e -> "表头".equals(e.column)));
+        // 表头错误应直接结束，不再逐行解析（避免 10W 行全部产生重复错误）
+        assertEquals(0, result.totalRows);
     }
 
     @Test
