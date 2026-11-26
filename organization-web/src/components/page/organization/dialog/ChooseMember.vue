@@ -9,7 +9,7 @@
                     <el-tree :data="rootOrganizations"
                              ref="tree"
                              :props="treeDefaultProps"
-                             :expand-on-click-node="true"
+                             :expand-on-click-node="false"
                              show-checkbox
                              node-key="employeeId"
                              check-on-click-node
@@ -20,7 +20,15 @@
                              lazy
                              :load="loadNode"
                              empty-text="暂无成员数据"
-                             @node-click="handleNodeClick"/>
+                             @node-click="handleNodeClick">
+                        <!-- 只有部门名称区域响应展开/收起，点节点行右侧空白不再把整棵树收起 -->
+                        <template #default="{ node, data }">
+                            <span v-if="data.showCheckbox" class="pk-node-label">{{ node.label }}</span>
+                            <span v-else class="pk-node-label pk-org-label" @click.stop="toggleOrgNode(node)">
+                                {{ node.label }}
+                            </span>
+                        </template>
+                    </el-tree>
                 </el-scrollbar>
             </div>
 
@@ -123,11 +131,17 @@ export default {
 
     methods: {
         handleNodeClick(data) {
-            console.log('node click', data)
-            if (!data._orgWithChildren && data.id) {
-                this.orgStore.queryOrganizationWithChildren(data)
-            }
             this.currentOrg = data;
+        },
+        toggleOrgNode(node) {
+            if (!node || node.isLeaf) {
+                return;
+            }
+            if (node.expanded) {
+                node.collapse();
+            } else {
+                node.expand();
+            }
         },
         async loadNode(node, resolve) {
             console.log('to load data', node)
@@ -176,6 +190,12 @@ export default {
 /* 部门节点不显示复选框，只有成员可以勾选 */
 :deep(.hide-node-checkbox > .el-tree-node__content > .el-checkbox) {
     display: none;
+}
+
+.pk-node-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .over-tip {
