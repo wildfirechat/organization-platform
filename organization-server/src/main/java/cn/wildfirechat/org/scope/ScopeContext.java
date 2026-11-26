@@ -1,6 +1,8 @@
 package cn.wildfirechat.org.scope;
 
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Set;
 
 /**
@@ -87,6 +89,22 @@ public class ScopeContext {
 
     public Set<Integer> getVisibleOrgIds() {
         return visibleOrgIds;
+    }
+
+    /**
+     * 导入执行阶段会先创建新部门，再往新部门里导入员工；这些新部门是在管理员可管理的父节点下
+     * 创建的（预检已保证），但当前 ScopeContext 是导入开始前计算的，不包含新建组织ID。
+     * 这里为新建组织追加管理权限，避免“首次导入失败、第二次才成功”。
+     */
+    public ScopeContext withAdditionalManagedOrgs(Collection<Integer> orgIds) {
+        if (platformAdmin || readOnly || orgIds == null || orgIds.isEmpty()) {
+            return this;
+        }
+        Set<Integer> managed = new HashSet<>(managedOrgIds);
+        managed.addAll(orgIds);
+        Set<Integer> visible = new HashSet<>(visibleOrgIds);
+        visible.addAll(orgIds);
+        return of(false, managed, visible, managedCompanyIds, visibleCompanyIds);
     }
 
     public Set<Integer> getManagedCompanyIds() {

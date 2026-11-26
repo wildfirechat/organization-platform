@@ -7,6 +7,7 @@ import cn.wildfirechat.org.jpa.*;
 import cn.wildfirechat.org.pojo.CreateEmployeeResult;
 import cn.wildfirechat.org.pojo.EmployeePojo;
 import cn.wildfirechat.org.scope.ScopeContext;
+import cn.wildfirechat.org.scope.ScopeService;
 import cn.wildfirechat.org.tree.OrganizationTreeCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,6 +44,22 @@ public class ImportExecutor {
         Map<String, Integer> organizationIdByPath = new HashMap<>();
         createOrganizations(plan, organizationIdByPath);
         organizationTreeCache.invalidate();
+
+        // 首次导入时新建的部门不在导入开始前计算的 ScopeContext 里，不补进去会整批报
+        // “manage organization denied: <新部门ID>”（第二次导入因为部门已存在才成功）。
+        if (!scope.isPlatformAdmin()) {
+            Set<Integer> createdOrgIds = new HashSet<>();
+            for (PrecheckResult.OrgPlan orgPlan : plan.organizations.values()) {
+                if (orgPlan.existingId <= 0 && orgPlan.createdId > 0) {
+                    createdOrgIds.add(orgPlan.createdId);
+                }
+            }
+            if (!createdOrgIds.isEmpty()) {
+                ScopeContext extendedScope = scope.withAdditionalManagedOrgs(createdOrgIds);
+                ScopeService.setThreadScope(extendedScope);
+                LOG.info("import scope extended with {} newly created organizations", createdOrgIds.size());
+            }
+        }
 
         job.setDepartmentCount(plan.organizations.size());
         job.setTotal(plan.rows.size());

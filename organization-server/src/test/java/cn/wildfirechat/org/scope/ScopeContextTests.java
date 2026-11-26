@@ -49,6 +49,28 @@ class ScopeContextTests {
     }
 
     @Test
+    void additionalManagedOrgsExtendNonPlatformScope() {
+        ScopeContext base = ScopeContext.of(false, set(10), set(1, 10), set(), set(1));
+        ScopeContext extended = base.withAdditionalManagedOrgs(Arrays.asList(101, 102));
+
+        assertTrue(extended.canManageOrg(101));
+        assertTrue(extended.canManageOrg(102));
+        assertTrue(extended.canViewOrg(101));
+        // 原范围对象不被修改
+        assertFalse(base.canManageOrg(101));
+        // 原有范围仍然有效
+        assertTrue(extended.canManageOrg(10));
+    }
+
+    @Test
+    void additionalManagedOrgsDoesNotAffectPlatformOrReadOnly() {
+        ScopeContext platform = ScopeContext.platform(false);
+        assertSame(platform, platform.withAdditionalManagedOrgs(Collections.singletonList(1)));
+        ScopeContext viewer = ScopeContext.platform(true);
+        assertSame(viewer, viewer.withAdditionalManagedOrgs(Collections.singletonList(1)));
+    }
+
+    @Test
     void managedAndAncestorAreDistinguished() {
         ScopeContext scope = ScopeContext.of(false,
                 set(10, 100), set(1, 10, 100), set(), set(1));
