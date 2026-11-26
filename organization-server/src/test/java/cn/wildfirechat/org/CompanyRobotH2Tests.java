@@ -6,6 +6,7 @@ import cn.wildfirechat.org.jpa.OrganizationEntity;
 import cn.wildfirechat.org.jpa.User;
 import cn.wildfirechat.org.pojo.CompanyRobotPojo;
 import cn.wildfirechat.org.pojo.CompanyRobotRequest;
+import cn.wildfirechat.org.pojo.PageResponse;
 import cn.wildfirechat.org.robot.CompanyRobotService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -64,16 +65,54 @@ class CompanyRobotH2Tests extends H2IntegrationTestSupport {
         bindAdmin("robot_company_admin", true);
 
         @SuppressWarnings("unchecked")
-        List<CompanyRobotPojo> list = (List<CompanyRobotPojo>)
+        PageResponse<CompanyRobotPojo> page = (PageResponse<CompanyRobotPojo>)
                 companyRobotService.listForAdmin(request(companyA.id)).getResult();
-        assertEquals(2, list.size());
-        assertEquals("robot_a", list.get(0).robotId);
-        assertEquals("robot_b", list.get(1).robotId);
-        assertEquals("机器人-robot_a", list.get(0).robotName);
+        assertEquals(2, page.contents.size());
+        assertEquals("robot_a", page.contents.get(0).robotId);
+        assertEquals("robot_b", page.contents.get(1).robotId);
+        assertEquals("机器人-robot_a", page.contents.get(0).robotName);
 
         // 不能查看其它公司的机器人
         assertEquals(RestResult.RestCode.ERROR_NO_RIGHT.code,
                 companyRobotService.listForAdmin(request(companyB.id)).getCode());
+    }
+
+    @Test
+    void adminListSupportsPaginationAndFullIdOrder() {
+        OrganizationEntity company = createCompany("分页机器人公司");
+        for (int i = 1; i <= 5; i++) {
+            saveRobot(company.id, "robot_" + i, i);
+        }
+        loginSuper("robot_page_super");
+
+        CompanyRobotRequest page0 = new CompanyRobotRequest();
+        page0.companyId = company.id;
+        page0.page = 0;
+        page0.count = 2;
+        @SuppressWarnings("unchecked")
+        PageResponse<CompanyRobotPojo> first = (PageResponse<CompanyRobotPojo>)
+                companyRobotService.listForAdmin(page0).getResult();
+        assertEquals(5, first.totalCount);
+        assertEquals(3, first.totalPages);
+        assertEquals(0, first.currentPage);
+        assertEquals(Arrays.asList("robot_1", "robot_2"),
+                Arrays.asList(first.contents.get(0).robotId, first.contents.get(1).robotId));
+
+        CompanyRobotRequest page2 = new CompanyRobotRequest();
+        page2.companyId = company.id;
+        page2.page = 2;
+        page2.count = 2;
+        @SuppressWarnings("unchecked")
+        PageResponse<CompanyRobotPojo> last = (PageResponse<CompanyRobotPojo>)
+                companyRobotService.listForAdmin(page2).getResult();
+        assertEquals(1, last.contents.size());
+        assertEquals("robot_5", last.contents.get(0).robotId);
+
+        CompanyRobotRequest idsRequest = new CompanyRobotRequest();
+        idsRequest.companyId = company.id;
+        @SuppressWarnings("unchecked")
+        List<String> ids = (List<String>) companyRobotService.listIds(idsRequest).getResult();
+        assertEquals(Arrays.asList("robot_1", "robot_2", "robot_3", "robot_4", "robot_5"), ids);
     }
 
     @Test

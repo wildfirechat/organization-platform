@@ -1,10 +1,10 @@
 <template>
     <div class="robot-page">
         <PageHeader title="机器人管理"
-                    description="按公司维护机器人列表：客户端可按顺序获取，拖动左侧图标可调整顺序">
+                    description="按公司维护机器人列表：客户端可按顺序获取，拖动当前页内的行可调整顺序">
             <template #extra>
                 <el-select v-model="companyId" placeholder="选择公司" style="width: 220px; margin-right: 12px"
-                           @change="loadRobots">
+                           @change="onCompanyChange">
                     <el-option v-for="company in companies" :key="company.id"
                                :label="company.name" :value="company.id"/>
                 </el-select>
@@ -43,6 +43,16 @@
                     </div>
                     <el-button link type="danger" @click.stop="removeRobot(robot)">删除</el-button>
                 </div>
+            </div>
+            <div v-if="companyId && total > 0" class="robot-pagination">
+                <el-pagination background
+                               layout="total, sizes, prev, pager, next"
+                               :current-page="page + 1"
+                               :page-size="pageSize"
+                               :page-sizes="[10, 20, 50, 100]"
+                               :total="total"
+                               @current-change="handlePageChange"
+                               @size-change="handleSizeChange"/>
             </div>
         </div>
 
@@ -85,6 +95,9 @@ export default {
             companies: [],
             companyId: 0,
             robots: [],
+            page: 0,
+            pageSize: 20,
+            total: 0,
             loading: false,
             showAddDialog: false,
             robotIdInput: '',
@@ -113,21 +126,42 @@ export default {
                 this.$message.error('加载公司列表失败，请稍后重试');
             }
         },
-        async loadRobots() {
+        onCompanyChange() {
+            this.page = 0;
+            this.loadRobots();
+        },
+        async loadRobots(page = this.page) {
             if (!this.companyId) {
                 this.robots = [];
+                this.total = 0;
                 return;
             }
             this.loading = true;
             try {
-                const result = await api.listCompanyRobots(this.companyId);
-                this.robots = result || [];
+                const result = await api.listCompanyRobots(this.companyId, page, this.pageSize);
+                this.robots = (result && result.contents) || [];
+                this.total = (result && result.totalCount) || 0;
+                this.page = (result && result.currentPage) || 0;
+                // 删除后当前页可能已经不存在（比如删了最后一页最后一条），回退一页
+                if (this.robots.length === 0 && this.total > 0 && this.page > 0) {
+                    await this.loadRobots(this.page - 1);
+                }
             } catch (e) {
                 console.error('load company robots failed', e);
                 this.robots = [];
+                this.total = 0;
             } finally {
                 this.loading = false;
             }
+        },
+        handlePageChange(currentPage) {
+            this.page = currentPage - 1;
+            this.loadRobots();
+        },
+        handleSizeChange(size) {
+            this.pageSize = size;
+            this.page = 0;
+            this.loadRobots();
         },
         openAddDialog() {
             if (!this.companyId) {
@@ -155,7 +189,8 @@ export default {
                 const robotId = (result && result.robotId) || this.robotIdInput;
                 this.$message.success('机器人 ' + robotId + ' 添加成功');
                 this.showAddDialog = false;
-                await this.loadRobots();
+                const targetPage = Math.max(0, Math.ceil((this.total + 1) / this.pageSize) - 1);
+                await this.loadRobots(targetPage);
             } catch (e) {
                 // 查询不到机器人时保留弹窗，提示具体原因
                 this.addError = (e && e.message) || '没有找到机器人，请检查机器人ID';
@@ -213,7 +248,17 @@ export default {
             this.draggingIndex = null;
             this.dragOverIndex = null;
             try {
-                await api.sortCompanyRobots(this.companyId, list.map(item => item.robotId));
+                // 分页场景：拖拽只改变当前页内的顺序，提交时需要拼出全量顺序
+                const allIds = await api.listCompanyRobotIds(this.companyId) || [];
+                const offset = this.page * this.pageSize;
+                const orderedPageIds = list.map(item => item.robotId);
+                const fullOrder = allIds.slice();
+                fullOrder.splice(offset, orderedPageIds.length, ...orderedPageIds);
+                if (fullOrder.length !== allIds.length) {
+                    throw new Error('机器人列表已变化，请刷新后重试');
+                }
+                await api.sortCompanyRobots(this.companyId, fullOrder);
+                await this.loadRobots();
             } catch (e) {
                 console.error('sort company robots failed', e);
                 await this.loadRobots();
@@ -238,7 +283,9 @@ export default {
 .robot-panel {
     flex: 1;
     min-height: 0;
-    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
     padding: 8px 16px;
 }
 
@@ -250,9 +297,19 @@ export default {
 }
 
 .robot-list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
     display: flex;
     flex-direction: column;
     gap: 8px;
+}
+
+.robot-pagination {
+    display: flex;
+    justify-content: flex-end;
+    padding: 10px 0 4px;
+    flex-shrink: 0;
 }
 
 .robot-row {

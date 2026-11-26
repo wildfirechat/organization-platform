@@ -50,6 +50,12 @@ public class AdminController {
         return companyRobotService.listForAdmin(request);
     }
 
+    @PostMapping(value = "company_robots/ids", produces = "application/json;charset=UTF-8")
+    public Object listCompanyRobotIds(@RequestBody CompanyRobotRequest request) {
+        LOG.info("Request: listCompanyRobotIds, companyId: {}", request == null ? 0 : request.companyId);
+        return companyRobotService.listIds(request);
+    }
+
     @PostMapping(value = "company_robots/add", produces = "application/json;charset=UTF-8")
     public Object addCompanyRobot(@RequestBody CompanyRobotRequest request) {
         LOG.info("Request: addCompanyRobot, companyId: {}, robotId: {}",

@@ -5,6 +5,7 @@ import cn.wildfirechat.org.jpa.CompanyRobotEntity;
 import cn.wildfirechat.org.jpa.CompanyRobotRepository;
 import cn.wildfirechat.org.pojo.CompanyRobotPojo;
 import cn.wildfirechat.org.pojo.CompanyRobotRequest;
+import cn.wildfirechat.org.pojo.PageResponse;
 import cn.wildfirechat.org.scope.ClientVisibility;
 import cn.wildfirechat.org.scope.ScopeContext;
 import cn.wildfirechat.org.scope.ScopeService;
@@ -16,6 +17,9 @@ import cn.wildfirechat.common.ErrorCode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -51,7 +55,34 @@ public class CompanyRobotService {
         if (!scope.canViewCompany(companyId)) {
             return RestResult.error(RestResult.RestCode.ERROR_NO_RIGHT);
         }
-        return RestResult.ok(toPojos(companyRobotRepository.findByCompanyIdOrderBySortAsc(companyId)));
+        int page = request == null || request.page < 0 ? 0 : request.page;
+        int count = request == null || request.count <= 0 ? 20 : Math.min(request.count, 200);
+        Page<CompanyRobotEntity> entityPage = companyRobotRepository.findByCompanyId(companyId,
+                PageRequest.of(page, count, Sort.by(Sort.Direction.ASC, "sort")));
+        PageResponse<CompanyRobotPojo> response = new PageResponse<>();
+        response.currentPage = page;
+        response.totalCount = (int) entityPage.getTotalElements();
+        response.totalPages = entityPage.getTotalPages();
+        response.contents = toPojos(entityPage.getContent());
+        return RestResult.ok(response);
+    }
+
+    /** 全量有序机器人ID，管理端拖拽排序时用于拼出完整顺序 */
+    public RestResult listIds(CompanyRobotRequest request) {
+        int companyId = request == null ? 0 : request.companyId;
+        RestResult invalid = checkCompany(companyId);
+        if (invalid != null) {
+            return invalid;
+        }
+        ScopeContext scope = scopeService.requireAdminScope();
+        if (!scope.canViewCompany(companyId)) {
+            return RestResult.error(RestResult.RestCode.ERROR_NO_RIGHT);
+        }
+        List<String> ids = new ArrayList<>();
+        for (CompanyRobotEntity entity : companyRobotRepository.findByCompanyIdOrderBySortAsc(companyId)) {
+            ids.add(entity.robotId);
+        }
+        return RestResult.ok(ids);
     }
 
     @Transactional

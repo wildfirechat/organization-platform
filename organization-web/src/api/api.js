@@ -142,8 +142,13 @@ export default {
     },
 
     // ------------------------------------------------------------------ 公司机器人
-    async listCompanyRobots(companyId) {
-        return axios.post('/admin/company_robots/list', {companyId});
+    async listCompanyRobots(companyId, page = 0, count = 20) {
+        return axios.post('/admin/company_robots/list', {companyId, page, count});
+    },
+
+    /** 全量有序机器人ID（拖拽排序时用来拼出完整顺序） */
+    async listCompanyRobotIds(companyId) {
+        return axios.post('/admin/company_robots/ids', {companyId});
     },
 
     async addCompanyRobot(companyId, robotId) {

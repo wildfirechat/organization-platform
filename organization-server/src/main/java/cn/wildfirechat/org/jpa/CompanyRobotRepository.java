@@ -1,5 +1,7 @@
 package cn.wildfirechat.org.jpa;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
 
@@ -9,6 +11,8 @@ import java.util.Optional;
 public interface CompanyRobotRepository extends CrudRepository<CompanyRobotEntity, CompanyRobotId> {
 
     List<CompanyRobotEntity> findByCompanyIdOrderBySortAsc(int companyId);
+
+    Page<CompanyRobotEntity> findByCompanyId(int companyId, Pageable pageable);
 
     Optional<CompanyRobotEntity> findByCompanyIdAndRobotId(int companyId, String robotId);
 

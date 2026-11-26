@@ -21,10 +21,11 @@ create table t_company_robot (
 
 | 接口 | 说明 |
 | --- | --- |
-| `POST /api/admin/company_robots/list` | 列表，body `{"companyId": 1}`，按 sort 升序 |
+| `POST /api/admin/company_robots/list` | 分页列表，body `{"companyId": 1, "page": 0, "count": 20}`，按 sort 升序 |
 | `POST /api/admin/company_robots/add` | 添加，body `{"companyId": 1, "robotId": "FireRobot"}` |
 | `POST /api/admin/company_robots/delete` | 删除，body `{"companyId": 1, "robotId": "FireRobot"}` |
-| `POST /api/admin/company_robots/sort` | 排序，body `{"companyId": 1, "robotIds": ["r2", "r1"]}` |
+| `POST /api/admin/company_robots/ids` | 该公司全量有序机器人ID（拖拽排序时用），body `{"companyId": 1}` |
+| `POST /api/admin/company_robots/sort` | 排序，body `{"companyId": 1, "robotIds": ["r2", "r1"]}`，需要传全量顺序 |
 
 添加规则：
 
@@ -32,6 +33,22 @@ create table t_company_robot (
 - 查不到返回 `code=16`，message 为 `没有找到机器人 <robotId>`；
 - 已在该公司列表中返回 `code=17`（已存在）；
 - 添加成功返回机器人信息，`robotName` 为添加时的名称快照。
+
+列表接口返回分页对象：
+
+```json
+{
+  "companyId": 1,
+  "page": 0,
+  "count": 20,
+  "totalCount": 235,
+  "totalPages": 12,
+  "contents": [ ... ]
+}
+```
+
+`count` 最大 200，默认 20。页面改为服务端分页后，拖拽排序只改变当前页内的顺序；
+提交 `/sort` 时用 `/ids` 拿到的全量顺序替换当前页区间，保证总顺序正确。
 
 排序接口按传入 `robotIds` 的顺序重写 sort（从 1 开始），要求传入的集合与当前列表完全一致。
 
