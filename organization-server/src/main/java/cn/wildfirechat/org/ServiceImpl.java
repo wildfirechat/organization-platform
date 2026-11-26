@@ -2043,6 +2043,8 @@ public class ServiceImpl implements Service {
             toSave.add(entity);
         }
         executiveRepository.saveAll(toSave);
+        // 高管标记是客户端通讯录数据的一部分，变更后要 bump 版本号，让客户端刷新缓存
+        touchOrganizationVersion();
         Map<String, Object> result = new HashMap<>();
         result.put("added", toSave.size());
         result.put("total", executiveRepository.countByCompanyId(companyId));
@@ -2060,6 +2062,8 @@ public class ServiceImpl implements Service {
         }
         executiveRepository.findById(new ExecutiveId(employeeId, companyId))
                 .ifPresent(executiveRepository::delete);
+        // 高管标记是客户端通讯录数据的一部分，变更后要 bump 版本号，让客户端刷新缓存
+        touchOrganizationVersion();
         return RestResult.ok(null);
     }
 
