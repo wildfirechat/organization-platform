@@ -161,8 +161,8 @@
                                     <el-button @click.stop="handleTransferDepartment(scope.row)" link type="primary"
                                                size="small">分配到部门
                                     </el-button>
-                                    <el-button @click.stop="handleUnassignedDelete(scope.row)" link type="danger"
-                                               size="small">删除员工
+                                    <el-button v-if="isSuperAdmin" @click.stop="handleUnassignedDelete(scope.row)"
+                                               link type="danger" size="small">删除员工
                                     </el-button>
                                 </template>
                                 <template v-else>
@@ -267,6 +267,7 @@
         <el-dialog title="变更部门" v-model="showTransferDepartmentDialog" width="520px" :close-on-click-modal="false"
                    :before-close="() => { showTransferDepartmentDialog = false }">
             <TransferMember v-if="showTransferDepartmentDialog" :employee="employeeToTransfer"
+                            :assign-mode="isUnassignedOrg"
                             :on-cancel="() => showTransferDepartmentDialog = false"
                             :on-success="onTransferSuccess"/>
         </el-dialog>
@@ -321,6 +322,7 @@
 
 <script>
 import {useOrgStore} from "@/store/stores/orgStore";
+import {useUserStore} from "@/store/stores/userStore";
 import {Plus, Upload} from '@element-plus/icons-vue';
 import PageHeader from "@/components/common/PageHeader.vue";
 import AddSubDepartment from "@/components/page/organization/dialog/AddSubDepartment.vue";
@@ -418,6 +420,9 @@ export default {
         isUnassignedOrg() {
             return !!(this.currentOrg && this.currentOrg.unassigned);
         },
+        isSuperAdmin() {
+            return !!(this.userStore && this.userStore.superAdmin);
+        },
         // 树数据 = 真实公司 + “未分配员工”虚拟节点（有孤儿员工时才出现）
         treeData() {
             const roots = this.rootOrganizations || [];
@@ -449,7 +454,8 @@ export default {
 
     setup() {
         const orgStore = useOrgStore();
-        return {orgStore};
+        const userStore = useUserStore();
+        return {orgStore, userStore};
     },
 
     activated() {

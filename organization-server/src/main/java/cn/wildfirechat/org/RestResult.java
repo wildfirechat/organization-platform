@@ -41,7 +41,8 @@ public class RestResult {
         ERROR_EMPLOYMENT_NOT_EXIST(37, "任职关系不存在"),
         ERROR_ORGANIZATION_DISABLED(38, "组织已停用，不能进行此操作"),
         ERROR_CANNOT_DELETE_SELF(39, "不能删除或停用当前登录账号"),
-        ERROR_DATA_CONFLICT(40, "数据冲突，请刷新后重试或联系超级管理员");
+        ERROR_DATA_CONFLICT(40, "数据冲突，请刷新后重试或联系超级管理员"),
+        ERROR_ORGANIZATION_HAS_EMPLOYEES(41, "组织下还有员工，不能删除");
         public int code;
         public String msg;
 

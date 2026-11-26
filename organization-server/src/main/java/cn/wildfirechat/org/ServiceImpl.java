@@ -1483,7 +1483,9 @@ public class ServiceImpl implements Service {
                 return RestResult.error(ERROR_NO_RIGHT);
             }
             if (!members.isEmpty()) {
-                return RestResult.error(ERROR_OGR_CHILD_NOT_EMPTY);
+                return RestResult.result(ERROR_ORGANIZATION_HAS_EMPLOYEES,
+                        "公司「" + optional.get().name + "」下还有 " + members.size()
+                                + " 名员工，不能删除；请先移出、调岗或删除员工");
             }
             if (!adminScopeRepository.findByOrganizationId(id).isEmpty()) {
                 return RestResult.result(ERROR_DATA_CONFLICT, "公司仍被管理员授权引用，请先收回授权");
@@ -1509,6 +1511,7 @@ public class ServiceImpl implements Service {
             }
         }
         organizationEntityRepository.deleteById(id);
+        cleanupDanglingRelationships();
         organizationTreeCache.invalidate();
         touchOrganizationVersion();
         LOG.info("Organization deleted successfully, id: {}", id);
@@ -2008,7 +2011,8 @@ public class ServiceImpl implements Service {
         }
         scopeService.requireWritableAdmin();
         scopeService.requireManageEmployee(employeeId);
-        executiveRepository.deleteById(employeeId);
+        // 高管记录可能本来就不存在，Spring Data JPA 的 deleteById 会抛异常
+        executiveRepository.findById(employeeId).ifPresent(executiveRepository::delete);
         return RestResult.ok(null);
     }
 
@@ -3156,6 +3160,173 @@ public class ServiceImpl implements Service {
     public RestResult transferCompany(String employeeId, int fromCompanyId, int toCompanyId,
                                       int toDepartmentId, EmployeePojo employeeInfo) throws Exception {
         return employeeDomainService.transferCompany(employeeId, fromCompanyId, toCompanyId, toDepartmentId, employeeInfo);
+    }
+
+
+    // ------------------------------------------------------------------ 删除组织检查 / 未分配员工
+
+    @Override
+    public RestResult queryOrganizationDeleteInfo(int id) {
+        Optional<OrganizationEntity> optional = organizationEntityRepository.findById(id);
+        if (!optional.isPresent()) {
+            return RestResult.error(ERROR_NOT_EXIST);
+        }
+        OrganizationEntity organization = optional.get();
+        ScopeContext scope = scopeService.requireAdminScope();
+        User operator = scopeService.currentAdmin();
+
+        List<OrganizationEntity> children = organizationEntityRepository.findAllByParentId(id);
+        List<String> members = relationshipEntityRepository.getOrganizationMembers(id);
+        boolean isCompany = organization.parentId == 0;
+        boolean superAdmin = operator != null && operator.isSuperAdmin();
+
+        OrganizationDeleteInfoPojo info = new OrganizationDeleteInfoPojo();
+        info.id = id;
+        info.name = organization.name;
+        info.isCompany = isCompany;
+        info.parentId = organization.parentId;
+        info.childCount = children.size();
+        info.employeeCount = members.size();
+        if (organization.parentId > 0) {
+            organizationEntityRepository.findById(organization.parentId)
+                    .ifPresent(parent -> info.parentName = parent.name);
+        }
+
+        if (scope.isReadOnly()) {
+            info.canDelete = false;
+            info.message = "只读管理员不能删除组织";
+            return RestResult.ok(info);
+        }
+        if (!isCompany && !scope.canManageOrg(id)) {
+            info.canDelete = false;
+            info.message = "没有权限删除该部门";
+            return RestResult.ok(info);
+        }
+        if (info.childCount > 0) {
+            info.canDelete = false;
+            info.message = "该组织下还有 " + info.childCount + " 个下级部门，请先删除下级部门";
+            return RestResult.ok(info);
+        }
+        if (isCompany) {
+            if (!superAdmin) {
+                info.canDelete = false;
+                info.message = "只有超级管理员可以删除公司";
+            } else if (info.employeeCount > 0) {
+                info.canDelete = false;
+                info.message = "公司下还有 " + info.employeeCount + " 名员工，不能删除；请先移出、调岗或删除员工";
+            } else if (!adminScopeRepository.findByOrganizationId(id).isEmpty()) {
+                info.canDelete = false;
+                info.message = "公司仍被管理员授权引用，请先收回授权";
+            } else {
+                info.canDelete = true;
+                info.message = "确定删除公司「" + organization.name + "」吗？";
+            }
+            return RestResult.ok(info);
+        }
+
+        // 普通部门：普通管理员有成员时不允许删；平台管理员删除时会逐个移出成员，需要提示真实去向
+        if (!scope.isPlatformAdmin() && info.employeeCount > 0) {
+            info.canDelete = false;
+            info.message = "部门下还有 " + info.employeeCount + " 名成员，请先移出或调动";
+            return RestResult.ok(info);
+        }
+        if (info.employeeCount == 0) {
+            info.canDelete = true;
+            info.message = "确定删除部门「" + organization.name + "」吗？";
+            return RestResult.ok(info);
+        }
+
+        int companyId = organizationTreeCache.companyOf(id);
+        for (String employeeId : members) {
+            boolean sameCompanyOtherDepartment = false;
+            boolean otherCompanyActive = false;
+            for (EmploymentDeptEntity dept : employmentDeptRepository
+                    .findByEmployeeIdAndStatus(employeeId, EmploymentDeptEntity.STATUS_ACTIVE)) {
+                if (dept.departmentId == id) {
+                    continue;
+                }
+                if (dept.companyId == companyId) {
+                    sameCompanyOtherDepartment = true;
+                } else {
+                    otherCompanyActive = true;
+                }
+            }
+            // 雇佣关系存在但部门关系缺失的兜底判断
+            if (!sameCompanyOtherDepartment) {
+                for (EmploymentEntity employment : employmentRepository
+                        .findByEmployeeIdAndStatus(employeeId, EmploymentEntity.STATUS_ACTIVE)) {
+                    if (employment.companyId != companyId && !hasActiveDepartment(employeeId, employment.companyId)) {
+                        otherCompanyActive = true;
+                    }
+                }
+            }
+            if (sameCompanyOtherDepartment) {
+                info.keepOtherDepartmentCount++;
+            } else if (otherCompanyActive) {
+                info.leaveCompanyCount++;
+            } else {
+                info.leaveAllCount++;
+            }
+        }
+
+        StringBuilder message = new StringBuilder();
+        message.append("该部门下共 ").append(info.employeeCount).append(" 名员工：");
+        List<String> details = new ArrayList<>();
+        if (info.keepOtherDepartmentCount > 0) {
+            details.add(info.keepOtherDepartmentCount + " 名仍属于其它部门，仅移出本部门");
+        }
+        if (info.leaveCompanyCount > 0) {
+            details.add(info.leaveCompanyCount + " 名将结束本公司任职（保留 IM 用户）");
+        }
+        if (info.leaveAllCount > 0) {
+            details.add(info.leaveAllCount + " 名将结束所有任职（自动删除 IM 用户）");
+        }
+        message.append(String.join("；", details)).append("，是否继续？");
+        info.canDelete = true;
+        info.message = message.toString();
+        return RestResult.ok(info);
+    }
+
+    @Override
+    public RestResult queryUnassignedEmployees(int page, int count) {
+        if (page < 0) {
+            page = 0;
+        }
+        if (count <= 0 || count > 200) {
+            count = 20;
+        }
+        Page<EmployeeEntity> entityPage = employeeEntityRepository
+                .findUnassignedEmployees(PageRequest.of(page, count));
+        PageResponse<EmployeePojo> response = new PageResponse<>();
+        response.totalCount = (int) entityPage.getTotalElements();
+        response.totalPages = entityPage.getTotalPages();
+        response.currentPage = page;
+        response.contents = new ArrayList<>();
+        Set<String> executiveIds = executiveIds();
+        for (EmployeeEntity employee : entityPage.getContent()) {
+            response.contents.add(convertEmployee(employee, executiveIds));
+        }
+        return RestResult.ok(response);
+    }
+
+    /** 兜底清理指向已删除组织的悬挂关系（历史数据或异常删除后） */
+    private void cleanupDanglingRelationships() {
+        try {
+            List<RelationshipEntity> dangling = relationshipEntityRepository.findDanglingRelationships();
+            if (dangling != null && !dangling.isEmpty()) {
+                relationshipEntityRepository.deleteAll(dangling);
+                LOG.warn("cleaned {} dangling relationships", dangling.size());
+            }
+        } catch (Exception e) {
+            LOG.warn("cleanup dangling relationships failed: {}", e.getMessage());
+        }
+    }
+
+
+    private boolean hasActiveDepartment(String employeeId, int companyId) {
+        return !employmentDeptRepository
+                .findByEmployeeIdAndCompanyIdAndStatus(employeeId, companyId, EmploymentDeptEntity.STATUS_ACTIVE)
+                .isEmpty();
     }
 
 }
