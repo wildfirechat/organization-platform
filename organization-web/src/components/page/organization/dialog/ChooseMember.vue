@@ -6,12 +6,12 @@
                     <span class="pk-pane-title">组织架构</span>
                 </div>
                 <el-scrollbar class="pk-pane-body">
-                    <el-tree :data="rootOrganizations"
+                    <el-tree :data="treeData"
                              ref="tree"
                              :props="treeDefaultProps"
-                             :expand-on-click-node="true"
+                             :expand-on-click-node="false"
                              show-checkbox
-                             node-key="employeeId"
+                             node-key="_treeKey"
                              check-on-click-node
                              :default-checked-keys="initialCheckedMembers"
                              @check-change="onCheckChange"
@@ -20,7 +20,15 @@
                              lazy
                              :load="loadNode"
                              empty-text="暂无成员数据"
-                             @node-click="handleNodeClick"/>
+                             @node-click="handleNodeClick">
+                        <!-- 只有部门名称区域响应展开/收起，点节点行右侧空白不再把整棵树收起 -->
+                        <template #default="{ node, data }">
+                            <span v-if="data.showCheckbox" class="pk-node-label">{{ node.label }}</span>
+                            <span v-else class="pk-node-label pk-org-label" @click.stop="toggleOrgNode(node)">
+                                {{ node.label }}
+                            </span>
+                        </template>
+                    </el-tree>
                 </el-scrollbar>
             </div>
 
@@ -72,6 +80,12 @@ export default {
             default: Number.MAX_VALUE,
             required: false,
         },
+        /** >0 时只展示该公司的组织树（高管按公司管理时使用） */
+        companyId: {
+            type: Number,
+            default: 0,
+            required: false,
+        },
         onCancel: {
             type: Function,
             required: true,
@@ -98,26 +112,45 @@ export default {
                 disabled: (data) => !data.showCheckbox,
             },
             checkedMembers: [],
+            // 打开弹窗时固定一份树数据快照：
+            // 不要在 computed 里持续返回新数组，否则懒加载更新子节点时 el-tree 的 data 变化会重建整棵树、丢失展开状态
+            treeData: [],
         }
     },
 
-    computed: {
-        rootOrganizations() {
-            return this.orgStore.rootOrganizations;
-        }
-    },
-
-    mounted() {
-        this.$refs.tree.setCheckedNodes(this.initialCheckedMembers);
+    async mounted() {
+        await this.loadTreeSnapshot();
+        const checked = (this.initialCheckedMembers || []).map(member => ({
+            ...member,
+            _treeKey: 'emp_' + member.employeeId
+        }));
+        this.$refs.tree.setCheckedNodes(checked);
     },
 
     methods: {
-        handleNodeClick(data) {
-            console.log('node click', data)
-            if (!data._orgWithChildren && data.id) {
-                this.orgStore.queryOrganizationWithChildren(data)
+        async loadTreeSnapshot() {
+            if (!this.orgStore.rootOrganizationsLoaded) {
+                try {
+                    await this.orgStore.getRootOrganizationsWithChildren();
+                } catch (e) {
+                    console.error('load organizations failed', e);
+                }
             }
+            const roots = this.orgStore.rootOrganizations || [];
+            this.treeData = this.companyId > 0 ? roots.filter(o => o.id === this.companyId) : roots.slice();
+        },
+        handleNodeClick(data) {
             this.currentOrg = data;
+        },
+        toggleOrgNode(node) {
+            if (!node || node.isLeaf) {
+                return;
+            }
+            if (node.expanded) {
+                node.collapse();
+            } else {
+                node.expand();
+            }
         },
         async loadNode(node, resolve) {
             console.log('to load data', node)
@@ -166,6 +199,12 @@ export default {
 /* 部门节点不显示复选框，只有成员可以勾选 */
 :deep(.hide-node-checkbox > .el-tree-node__content > .el-checkbox) {
     display: none;
+}
+
+.pk-node-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .over-tip {

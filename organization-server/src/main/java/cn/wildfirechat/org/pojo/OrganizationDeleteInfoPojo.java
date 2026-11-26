@@ -13,6 +13,10 @@ public class OrganizationDeleteInfoPojo {
     public int moveToParentCount;
     /** 同时属于其它部门、删除后只移出本部门、保留其它部门任职的员工数 */
     public int keepOtherDepartmentCount;
+    /** 没有其它部门、但仍在其它公司任职：结束本公司任职但保留 IM 用户 */
+    public int leaveCompanyCount;
+    /** 没有其它任何任职：结束任职并自动删除 IM 用户 */
+    public int leaveAllCount;
     public boolean canDelete;
     public String message;
 }

@@ -4,379 +4,298 @@ import cn.wildfirechat.org.jpa.*;
 import cn.wildfirechat.org.pojo.EmployeePojo;
 import cn.wildfirechat.org.pojo.OrganizationDeleteInfoPojo;
 import cn.wildfirechat.org.pojo.PageResponse;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 删除组织守卫 + 未分配员工 的 H2 集成测试。
+ * 删除组织检查 + 未分配员工（多公司分支语义）。
  *
- * <p>覆盖：
- * <ul>
- *   <li>公司有直属员工：禁止删除，返回明确提示，数据不变；</li>
- *   <li>空公司：可以删除；</li>
- *   <li>部门有员工：员工上移到父部门；</li>
- *   <li>多部门员工：只删除被删部门关系，其它部门保留（回归修复）；</li>
- *   <li>部门有下级部门：拒绝；</li>
- *   <li>历史悬挂关系/员工：进入“未分配员工”列表，可通过变更部门修复；</li>
- *   <li>孤儿员工可以正常删除（不再因悬挂组织报 500）；</li>
- *   <li>删除组织时兜底清理悬挂关系。</li>
- * </ul>
+ * <p>多公司分支删除部门不再是“把员工搬到父部门”：普通管理员有成员直接拒绝，
+ * 超级管理员逐个移出部门（没有其它任职时按离职规则处理）。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
-        "spring.datasource.hikari.jdbc-url=jdbc:h2:mem:org_delete_guard;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE",
-        "spring.datasource.hikari.username=sa",
-        "spring.datasource.hikari.password=",
-        "spring.datasource.hikari.driver-class-name=org.h2.Driver",
-        "spring.datasource.hikari.maximum-pool-size=4",
-        "spring.secondary-datasource.hikari.jdbc-url=jdbc:h2:mem:org_delete_guard_secondary;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE",
-        "spring.secondary-datasource.hikari.username=sa",
-        "spring.secondary-datasource.hikari.password=",
-        "spring.secondary-datasource.hikari.driver-class-name=org.h2.Driver",
-        "spring.im-datasource.hikari.jdbc-url=jdbc:h2:mem:org_delete_guard_im;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE",
-        "spring.im-datasource.hikari.username=sa",
-        "spring.im-datasource.hikari.password=",
-        "spring.im-datasource.hikari.driver-class-name=org.h2.Driver",
-        "spring.jpa.hibernate.ddl-auto=create-drop",
-        "spring.jpa.database-platform=org.hibernate.dialect.H2Dialect",
-        "spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.H2Dialect",
-        "spring.jpa.properties.hibernate.dialect.storage_engine=",
-        "spring.jpa.show-sql=false",
-        "spring.sql.init.mode=never",
-        "spring.jpa.defer-datasource-initialization=true",
-        "im.admin_id=admin",
-        "im.admin_url=http://127.0.0.1:18080",
-        "im.admin_secret=test_secret",
-        "im.usage.timezone=Asia/Shanghai",
-        "im.session.timestamp-unit=auto",
-        "media.server.media_type=-1",
-        "media.server_url=",
-        "media.access_key=",
-        "media.secret_key=",
-        "media.bucket_name=",
-        "media.bucket_domain=",
-        "organization.sync_user_mobile=true",
-        "organization.allow_external_staff_access=true",
-        "wfc.all_client_support_ssl=false",
-        "server.port=0"
-})
-class OrganizationDeleteAndUnassignedTests {
+@Transactional
+class OrganizationDeleteAndUnassignedTests extends H2IntegrationTestSupport {
 
-    @Autowired
-    private Service service;
-    @Autowired
-    private OrganizationEntityRepository organizationEntityRepository;
-    @Autowired
-    private EmployeeEntityRepository employeeEntityRepository;
-    @Autowired
-    private RelationshipEntityRepository relationshipEntityRepository;
+    private static final String SUPER = "root_super";
 
-    @BeforeEach
-    void clean() {
-        relationshipEntityRepository.deleteAll();
-        employeeEntityRepository.deleteAll();
-        organizationEntityRepository.deleteAll();
+    private void loginSuper() {
+        createAdminUser(SUPER, User.ROLE_SUPER_ADMIN, 0);
+        bindAdmin(SUPER, true);
     }
 
-    // ------------------------------------------------------------------ 测试夹具
-
-    private OrganizationEntity org(String name, int parentId) {
-        long now = System.currentTimeMillis();
-        OrganizationEntity entity = new OrganizationEntity();
-        entity.name = name;
-        entity.parentId = parentId;
-        entity.createDt = now;
-        entity.updateDt = now;
-        return organizationEntityRepository.save(entity);
+    private void loginCompanyAdmin(int companyId) {
+        createAdminUser("company_admin", User.ROLE_ADMIN, 0);
+        grantScope("company_admin", companyId);
+        bindAdmin("company_admin", true);
     }
 
-    private EmployeeEntity employee(String employeeId, String name) {
-        long now = System.currentTimeMillis();
-        EmployeeEntity employee = new EmployeeEntity();
-        employee.employeeId = employeeId;
-        employee.name = name;
-        employee.mobile = "139" + Math.abs(employeeId.hashCode() % 100000000);
-        employee.createDt = now;
-        employee.updateDt = now;
-        return employeeEntityRepository.save(employee);
-    }
-
-    private RelationshipEntity relationship(String employeeId, int orgId, int depth, int parentId, boolean bottom) {
-        long now = System.currentTimeMillis();
-        RelationshipEntity relationship = new RelationshipEntity();
-        relationship.employeeId = employeeId;
-        relationship.organizationId = orgId;
-        relationship.depth = depth;
-        relationship.parentOrganizationId = parentId;
-        relationship.bottom = bottom;
-        relationship.createDt = now;
-        relationship.updateDt = now;
-        return relationshipEntityRepository.save(relationship);
-    }
-
-    /** 员工只属于一个部门：dept 的 bottom 行 + 祖先行 */
-    private void seedEmployeeInDepartment(String employeeId, OrganizationEntity company, OrganizationEntity dept) {
-        employee(employeeId, "员工" + employeeId);
-        relationship(employeeId, company.id, 0, 0, false);
-        relationship(employeeId, dept.id, 1, company.id, true);
-        EmployeeEntity entity = employeeEntityRepository.findById(employeeId).orElseThrow(IllegalStateException::new);
-        entity.organizationId = dept.id;
-        employeeEntityRepository.save(entity);
-    }
-
-    private List<Integer> bottomOrgIds(String employeeId) {
-        List<Integer> result = new java.util.ArrayList<>();
-        for (RelationshipEntity relationship : relationshipEntityRepository.getEmployeeRelationships(employeeId)) {
-            if (relationship.bottom) {
-                result.add(relationship.organizationId);
-            }
-        }
-        return result;
-    }
-
-    // ------------------------------------------------------------------ 公司删除
+    // ------------------------------------------------------------------ 公司删除守卫
 
     @Test
-    @Transactional
     void deleteCompanyWithEmployeesIsRejected() throws Exception {
-        OrganizationEntity company = org("公司", 0);
-        seedEmployeeInDepartment("emp1", company, company);
+        OrganizationEntity company = createCompany("删除守卫公司");
+        EmployeeEntity employee = createEmployee("emp_company", "直属员工", "13900001001", company.id);
+        seedEmployment("emp_company", company.id, company.id, true, 0, "员工", "C001");
+        seedRelationships("emp_company", company.id);
+        loginSuper();
 
         RestResult result = service.deleteOrganization(company.id);
         assertEquals(RestResult.RestCode.ERROR_ORGANIZATION_HAS_EMPLOYEES.code, result.getCode());
-        assertTrue(String.valueOf(result.getResult()).contains("员工"),
-                "提示里应说明还有员工：" + result.getResult());
-        // 数据必须保持不变
+        assertTrue(String.valueOf(result.getResult()).contains("员工"), String.valueOf(result.getResult()));
         assertTrue(organizationEntityRepository.findById(company.id).isPresent());
-        assertTrue(employeeEntityRepository.findById("emp1").isPresent());
+        assertTrue(employeeEntityRepository.findById(employee.employeeId).isPresent());
     }
 
     @Test
-    @Transactional
     void deleteEmptyCompanySucceeds() throws Exception {
-        OrganizationEntity company = org("空公司", 0);
+        OrganizationEntity company = createCompany("空公司");
+        loginSuper();
         RestResult result = service.deleteOrganization(company.id);
-        assertEquals(0, result.getCode());
+        assertEquals(0, result.getCode(), () -> result.getMessage());
         assertFalse(organizationEntityRepository.findById(company.id).isPresent());
     }
 
     @Test
-    @Transactional
     void deleteCompanyWithChildrenIsRejected() throws Exception {
-        OrganizationEntity company = org("公司", 0);
-        org("部门", company.id);
+        OrganizationEntity company = createCompany("有部门公司");
+        createDepartment("部门", company.id);
+        loginSuper();
         RestResult result = service.deleteOrganization(company.id);
         assertEquals(RestResult.RestCode.ERROR_OGR_CHILD_NOT_EMPTY.code, result.getCode());
     }
 
-    // ------------------------------------------------------------------ 部门删除
-
     @Test
-    @Transactional
-    void deleteDepartmentMovesOnlyEmployeeToParent() throws Exception {
-        OrganizationEntity company = org("公司", 0);
-        OrganizationEntity dept = org("研发部", company.id);
-        seedEmployeeInDepartment("emp1", company, dept);
-
-        RestResult result = service.deleteOrganization(dept.id);
-        assertEquals(0, result.getCode(), () -> "删除部门应成功：" + result.getMessage());
-        assertFalse(organizationEntityRepository.findById(dept.id).isPresent());
-        EmployeeEntity employee = employeeEntityRepository.findById("emp1").orElseThrow(IllegalStateException::new);
-        assertEquals(company.id, employee.organizationId, "唯一部门被删时应上移到父部门");
-        assertEquals(Collections.singletonList(company.id), bottomOrgIds("emp1"));
+    void companyAdminCannotDeleteCompany() throws Exception {
+        OrganizationEntity company = createCompany("公司");
+        loginCompanyAdmin(company.id);
+        RestResult result = service.deleteOrganization(company.id);
+        assertEquals(RestResult.RestCode.ERROR_NO_RIGHT.code, result.getCode());
     }
 
-    @Test
-    @Transactional
-    void deleteDepartmentKeepsEmployeesOtherDepartmentMembership() throws Exception {
-        OrganizationEntity company = org("公司", 0);
-        OrganizationEntity deptA = org("A部门", company.id);
-        OrganizationEntity deptB = org("B部门", company.id);
-        employee("emp_multi", "多部门员工");
-        relationship("emp_multi", company.id, 0, 0, false);
-        relationship("emp_multi", deptA.id, 1, company.id, true);
-        relationship("emp_multi", deptB.id, 1, company.id, true);
-        EmployeeEntity entity = employeeEntityRepository.findById("emp_multi").orElseThrow(IllegalStateException::new);
-        entity.organizationId = deptA.id;
-        employeeEntityRepository.save(entity);
-
-        RestResult result = service.deleteOrganization(deptA.id);
-        assertEquals(0, result.getCode(), () -> "删除部门应成功：" + result.getMessage());
-
-        List<Integer> bottoms = bottomOrgIds("emp_multi");
-        assertEquals(Collections.singletonList(deptB.id), bottoms,
-                "只应删除被删部门的关系，其它部门任职必须保留");
-        assertTrue(relationshipEntityRepository.getEmployeeRelationships("emp_multi").stream()
-                .noneMatch(r -> r.organizationId == deptA.id));
-    }
+    // ------------------------------------------------------------------ 部门删除提示与员工去向
 
     @Test
-    @Transactional
-    void deleteDepartmentCleansDanglingRelationships() throws Exception {
-        OrganizationEntity company = org("公司", 0);
-        OrganizationEntity dept = org("研发部", company.id);
-        // 制造一条指向不存在组织的悬挂关系
-        relationship("ghost_emp", 987654, 1, company.id, true);
+    void deleteInfoForCompanyWithEmployeesIsBlocked() throws Exception {
+        OrganizationEntity company = createCompany("公司");
+        createEmployee("emp1", "员工1", "13900001002", company.id);
+        seedEmployment("emp1", company.id, company.id, true, 0, "员工", "C001");
+        seedRelationships("emp1", company.id);
+        loginSuper();
 
-        RestResult result = service.deleteOrganization(dept.id);
-        assertEquals(0, result.getCode());
-        assertTrue(relationshipEntityRepository.getEmployeeRelationships("ghost_emp").isEmpty(),
-                "删除组织时应兜底清理悬挂关系");
-    }
-
-    // ------------------------------------------------------------------ 删除前检查
-
-    @Test
-    @Transactional
-    void deleteInfoReportsCountsAndPolicy() throws Exception {
-        OrganizationEntity company = org("公司", 0);
-        OrganizationEntity dept = org("研发部", company.id);
-        OrganizationEntity child = org("子部门", dept.id);
-        seedEmployeeInDepartment("emp1", company, dept);
-
-        OrganizationDeleteInfoPojo companyInfo = (OrganizationDeleteInfoPojo)
+        OrganizationDeleteInfoPojo info = (OrganizationDeleteInfoPojo)
                 service.queryOrganizationDeleteInfo(company.id).getResult();
-        assertFalse(companyInfo.canDelete);
-        assertEquals(1, companyInfo.childCount);
-
-        OrganizationDeleteInfoPojo deptInfo = (OrganizationDeleteInfoPojo)
-                service.queryOrganizationDeleteInfo(dept.id).getResult();
-        assertFalse(deptInfo.canDelete, "有下级部门不能删除");
-        assertEquals(1, deptInfo.childCount);
-        assertEquals(1, deptInfo.employeeCount);
-
-        // 删掉子部门后再检查：部门有员工可以删，但要把员工上移
-        organizationEntityRepository.deleteById(child.id);
-        OrganizationDeleteInfoPojo deptInfo2 = (OrganizationDeleteInfoPojo)
-                service.queryOrganizationDeleteInfo(dept.id).getResult();
-        assertTrue(deptInfo2.canDelete);
-        assertEquals(1, deptInfo2.employeeCount);
-        assertEquals("该部门下 1 名员工将移动到上级部门「公司」，是否继续？", deptInfo2.message);
-    }
-
-    @Test
-    @Transactional
-    void deleteInfoDistinguishesEmployeesMovedUpAndKeptInOtherDepartments() throws Exception {
-        OrganizationEntity company = org("公司", 0);
-        OrganizationEntity deptA = org("A部门", company.id);
-        OrganizationEntity deptB = org("B部门", company.id);
-
-        seedEmployeeInDepartment("emp_only", company, deptA);
-        employee("emp_multi", "多部门员工");
-        relationship("emp_multi", company.id, 0, 0, false);
-        relationship("emp_multi", deptA.id, 1, company.id, true);
-        relationship("emp_multi", deptB.id, 1, company.id, true);
-        EmployeeEntity multi = employeeEntityRepository.findById("emp_multi").orElseThrow(IllegalStateException::new);
-        multi.organizationId = deptA.id;
-        employeeEntityRepository.save(multi);
-
-        OrganizationDeleteInfoPojo info = (OrganizationDeleteInfoPojo)
-                service.queryOrganizationDeleteInfo(deptA.id).getResult();
-        assertEquals(2, info.employeeCount);
-        assertEquals(1, info.moveToParentCount, "只有 emp_only 需要移动到上级部门");
-        assertEquals(1, info.keepOtherDepartmentCount, "emp_multi 只移除本部门、保留 B 部门");
-        assertEquals("该部门下共 2 名员工：其中 1 名将移动到上级部门「公司」；"
-                        + "另外 1 名同时属于其它部门，仅移出本部门（保留其它部门任职），是否继续？",
-                info.message);
-
-        RestResult result = service.deleteOrganization(deptA.id);
-        assertEquals(0, result.getCode());
-        @SuppressWarnings("unchecked")
-        java.util.Map<String, Object> payload = (java.util.Map<String, Object>) result.getResult();
-        assertEquals(1, payload.get("movedToParent"));
-        assertEquals(1, payload.get("keptOtherDepartments"));
-
-        assertEquals(company.id, employeeEntityRepository.findById("emp_only").get().organizationId);
-        assertEquals(Collections.singletonList(deptB.id), bottomOrgIds("emp_multi"));
-        assertEquals(deptB.id, employeeEntityRepository.findById("emp_multi").get().organizationId);
-    }
-
-    @Test
-    @Transactional
-    void deleteInfoForOnlyMultiDepartmentEmployeesDoesNotMentionMovingUp() throws Exception {
-        OrganizationEntity company = org("公司", 0);
-        OrganizationEntity deptA = org("A部门", company.id);
-        OrganizationEntity deptB = org("B部门", company.id);
-        employee("emp_multi2", "多部门员工2");
-        relationship("emp_multi2", company.id, 0, 0, false);
-        relationship("emp_multi2", deptA.id, 1, company.id, true);
-        relationship("emp_multi2", deptB.id, 1, company.id, true);
-        EmployeeEntity multi = employeeEntityRepository.findById("emp_multi2").orElseThrow(IllegalStateException::new);
-        multi.organizationId = deptA.id;
-        employeeEntityRepository.save(multi);
-
-        OrganizationDeleteInfoPojo info = (OrganizationDeleteInfoPojo)
-                service.queryOrganizationDeleteInfo(deptA.id).getResult();
+        assertFalse(info.canDelete);
         assertEquals(1, info.employeeCount);
-        assertEquals(0, info.moveToParentCount);
+        assertTrue(info.message.contains("不能删除"), info.message);
+    }
+
+    @Test
+    void deleteInfoForDepartmentDistinguishesEmployeeDestinations() throws Exception {
+        OrganizationEntity companyA = createCompany("A公司");
+        OrganizationEntity deptA = createDepartment("A部门", companyA.id);
+        OrganizationEntity deptA2 = createDepartment("A部门2", companyA.id);
+        OrganizationEntity companyB = createCompany("B公司");
+        OrganizationEntity deptB = createDepartment("B部门", companyB.id);
+
+        createEmployee("emp_multi_dept", "同公司多部门", "13900001003", deptA.id);
+        seedEmployment("emp_multi_dept", companyA.id, deptA.id, true, 0, "A", "A001");
+        seedEmployment("emp_multi_dept", companyA.id, deptA2.id, false, 1, "A", "A002");
+        seedRelationships("emp_multi_dept", deptA.id);
+
+        createEmployee("emp_other_company", "跨公司", "13900001004", deptA.id);
+        seedEmployment("emp_other_company", companyA.id, deptA.id, true, 0, "A", "A003");
+        seedEmployment("emp_other_company", companyB.id, deptB.id, true, 0, "B", "B001");
+        seedRelationships("emp_other_company", deptA.id);
+
+        createEmployee("emp_only", "唯一任职", "13900001005", deptA.id);
+        seedEmployment("emp_only", companyA.id, deptA.id, true, 0, "A", "A004");
+        seedRelationships("emp_only", deptA.id);
+
+        loginSuper();
+        OrganizationDeleteInfoPojo info = (OrganizationDeleteInfoPojo)
+                service.queryOrganizationDeleteInfo(deptA.id).getResult();
+        assertTrue(info.canDelete);
+        assertEquals(3, info.employeeCount);
         assertEquals(1, info.keepOtherDepartmentCount);
-        assertFalse(info.message.contains("移动到上级部门"), info.message);
-        assertEquals("该部门下 1 名员工同时属于其它部门，删除后仅移出本部门（保留其它部门任职），是否继续？",
-                info.message);
+        // emp_other_company / emp_only 在本公司没有其它部门 -> 移动到上级部门
+        assertEquals(2, info.moveToParentCount);
+        assertTrue(info.message.contains("移动到上级部门"), info.message);
+        assertTrue(info.message.contains("仅移出本部门（保留其它部门任职）"), info.message);
+    }
+
+    @Test
+    void companyAdminCanDeleteDepartmentWithMembersMovingThemToParent() throws Exception {
+        OrganizationEntity company = createCompany("公司");
+        OrganizationEntity dept = createDepartment("部门", company.id);
+        createEmployee("emp1", "员工1", "13900001006", dept.id);
+        seedEmployment("emp1", company.id, dept.id, true, 0, "员工", "C001");
+        seedRelationships("emp1", dept.id);
+        loginCompanyAdmin(company.id);
+
+        OrganizationDeleteInfoPojo info = (OrganizationDeleteInfoPojo)
+                service.queryOrganizationDeleteInfo(dept.id).getResult();
+        assertTrue(info.canDelete);
+        assertEquals(1, info.moveToParentCount);
+        assertEquals(0, info.keepOtherDepartmentCount);
+        assertTrue(info.message.contains("移动到上级部门"), info.message);
+
+        RestResult result = service.deleteOrganization(dept.id);
+        assertEquals(0, result.getCode(), () -> String.valueOf(result.getResult()));
+        assertFalse(organizationEntityRepository.findById(dept.id).isPresent());
+        // 员工仍然在职，只是部门变成上级部门（公司）
+        assertEquals(EmploymentEntity.STATUS_ACTIVE,
+                employmentRepository.findByEmployeeIdAndCompanyId("emp1", company.id).get().status);
+        assertTrue(employmentDeptRepository
+                .findByEmployeeIdAndCompanyIdAndStatus("emp1", company.id, EmploymentDeptEntity.STATUS_ACTIVE)
+                .stream().anyMatch(d -> d.departmentId == company.id));
+    }
+
+    @Test
+    void deletingDepartmentMovesCrossCompanyEmployeeToParentWithinSameCompany() throws Exception {
+        OrganizationEntity companyA = createCompany("A公司");
+        OrganizationEntity dept = createDepartment("A部门", companyA.id);
+        OrganizationEntity companyB = createCompany("B公司");
+        OrganizationEntity deptB = createDepartment("B部门", companyB.id);
+
+        createEmployee("emp_multi_company", "跨公司员工", "13900001007", dept.id);
+        seedEmployment("emp_multi_company", companyA.id, dept.id, true, 0, "A", "A001");
+        seedEmployment("emp_multi_company", companyB.id, deptB.id, true, 0, "B", "B001");
+        seedRelationships("emp_multi_company", dept.id);
+
+        loginSuper();
+        RestResult result = service.deleteOrganization(dept.id);
+        assertEquals(0, result.getCode(), () -> String.valueOf(result.getResult()));
+        assertFalse(organizationEntityRepository.findById(dept.id).isPresent());
+        // 两家公司任职都保留；A 公司内部移动到上级部门（公司节点）
+        assertEquals(EmploymentEntity.STATUS_ACTIVE,
+                employmentRepository.findByEmployeeIdAndCompanyId("emp_multi_company", companyA.id).get().status);
+        assertEquals(EmploymentEntity.STATUS_ACTIVE,
+                employmentRepository.findByEmployeeIdAndCompanyId("emp_multi_company", companyB.id).get().status);
+        assertTrue(employmentDeptRepository
+                .findByEmployeeIdAndCompanyIdAndStatus("emp_multi_company", companyA.id, EmploymentDeptEntity.STATUS_ACTIVE)
+                .stream().anyMatch(d -> d.departmentId == companyA.id));
+    }
+
+    @Test
+    void deletingOrganizationCleansDanglingRelationships() throws Exception {
+        OrganizationEntity company = createCompany("公司");
+        OrganizationEntity dept = createDepartment("部门", company.id);
+        long now = System.currentTimeMillis();
+        RelationshipEntity dangling = new RelationshipEntity();
+        dangling.employeeId = "ghost_emp";
+        dangling.organizationId = 987654;
+        dangling.depth = 1;
+        dangling.bottom = true;
+        dangling.createDt = now;
+        dangling.updateDt = now;
+        relationshipEntityRepository.save(dangling);
+
+        loginSuper();
+        RestResult result = service.deleteOrganization(dept.id);
+        assertEquals(0, result.getCode());
+        assertTrue(relationshipEntityRepository.getEmployeeRelationships("ghost_emp").isEmpty());
     }
 
     // ------------------------------------------------------------------ 未分配员工
 
     @Test
-    @Transactional
     void unassignedEmployeesAreListedAndCanBeAssigned() throws Exception {
-        OrganizationEntity company = org("公司", 0);
-        OrganizationEntity dept = org("研发部", company.id);
-        seedEmployeeInDepartment("emp_orphan", company, dept);
+        OrganizationEntity company = createCompany("公司");
+        OrganizationEntity dept = createDepartment("部门", company.id);
 
-        // 模拟历史删除组织：只删组织行，留下悬挂关系
-        organizationEntityRepository.deleteById(dept.id);
-        relationshipEntityRepository.deleteAll(relationshipEntityRepository.getEmployeeRelationships("emp_orphan")
-                .stream().filter(r -> r.organizationId == company.id).collect(java.util.stream.Collectors.toList()));
+        createEmployee("emp_orphan", "未分配员工", "13900001008", 987655);
+        long now = System.currentTimeMillis();
+        RelationshipEntity dangling = new RelationshipEntity();
+        dangling.employeeId = "emp_orphan";
+        dangling.organizationId = 987655;
+        dangling.depth = 1;
+        dangling.bottom = true;
+        dangling.createDt = now;
+        dangling.updateDt = now;
+        relationshipEntityRepository.save(dangling);
 
-        PageResponse<EmployeePojo> unassigned = (PageResponse<EmployeePojo>)
+        loginSuper();
+        PageResponse<EmployeePojo> before = (PageResponse<EmployeePojo>)
                 service.queryUnassignedEmployees(0, 20).getResult();
-        assertEquals(1, unassigned.totalCount);
-        assertEquals("emp_orphan", unassigned.contents.get(0).employeeId);
+        assertEquals(1, before.totalCount);
+        assertEquals("emp_orphan", before.contents.get(0).employeeId);
 
-        // 重新分配到一个新部门：moveEmployee 会重建关系并清掉悬挂关系
-        OrganizationEntity newDept = org("新部门", company.id);
-        RestResult moved = service.moveEmployee("emp_orphan", Collections.singletonList(newDept.id));
-        assertEquals(0, moved.getCode(), () -> "重新分配失败：" + moved.getMessage());
+        EmployeePojo assign = new EmployeePojo();
+        assign.employeeId = "emp_orphan";
+        assign.organizationId = dept.id;
+        RestResult created = service.createEmployee(assign);
+        assertEquals(0, created.getCode(), () -> String.valueOf(created.getResult()));
 
-        PageResponse<EmployeePojo> afterAssign = (PageResponse<EmployeePojo>)
+        PageResponse<EmployeePojo> after = (PageResponse<EmployeePojo>)
                 service.queryUnassignedEmployees(0, 20).getResult();
-        assertEquals(0, afterAssign.totalCount);
-        assertEquals(Collections.singletonList(newDept.id), bottomOrgIds("emp_orphan"));
-        assertEquals(newDept.id, employeeEntityRepository.findById("emp_orphan").get().organizationId);
+        assertEquals(0, after.totalCount);
+        assertTrue(employmentDeptRepository
+                .findByEmployeeIdAndCompanyIdAndStatus("emp_orphan", company.id, EmploymentDeptEntity.STATUS_ACTIVE)
+                .stream().anyMatch(d -> d.departmentId == dept.id));
     }
 
     @Test
-    @Transactional
-    void employeeWithDanglingOrganizationCanBeDeleted() throws Exception {
-        employee("emp_ghost", "孤儿员工");
-        relationship("emp_ghost", 987655, 1, 0, true);
-        EmployeeEntity entity = employeeEntityRepository.findById("emp_ghost").orElseThrow(IllegalStateException::new);
-        entity.organizationId = 987655;
-        employeeEntityRepository.save(entity);
+    void employeeWithDanglingOrganizationCanBeDeletedBySuperAdmin() throws Exception {
+        createEmployee("emp_ghost", "孤儿员工", "13900001009", 987656);
+        long now = System.currentTimeMillis();
+        RelationshipEntity dangling = new RelationshipEntity();
+        dangling.employeeId = "emp_ghost";
+        dangling.organizationId = 987656;
+        dangling.depth = 1;
+        dangling.bottom = true;
+        dangling.createDt = now;
+        dangling.updateDt = now;
+        relationshipEntityRepository.save(dangling);
 
+        loginSuper();
         RestResult result = service.deleteEmployee("emp_ghost", false);
-        assertEquals(0, result.getCode(), () -> "孤儿员工删除不应报错：" + result.getMessage());
+        assertEquals(0, result.getCode(), () -> result.getMessage());
         assertFalse(employeeEntityRepository.findById("emp_ghost").isPresent());
         assertTrue(relationshipEntityRepository.getEmployeeRelationships("emp_ghost").isEmpty());
     }
 
     @Test
-    @Transactional
     void unassignedCountIsZeroWhenAllEmployeesAreAssigned() throws Exception {
-        OrganizationEntity company = org("公司", 0);
-        OrganizationEntity dept = org("研发部", company.id);
-        seedEmployeeInDepartment("emp1", company, dept);
+        OrganizationEntity company = createCompany("公司");
+        OrganizationEntity dept = createDepartment("部门", company.id);
+        createEmployee("emp1", "员工1", "13900001010", dept.id);
+        seedEmployment("emp1", company.id, dept.id, true, 0, "员工", "C001");
+        seedRelationships("emp1", dept.id);
+
+        loginSuper();
         PageResponse<EmployeePojo> unassigned = (PageResponse<EmployeePojo>)
                 service.queryUnassignedEmployees(0, 20).getResult();
         assertEquals(0, unassigned.totalCount);
+    }
+
+    @Test
+    void unassignedEmployeesSupportPagination() throws Exception {
+        for (int i = 0; i < 3; i++) {
+            String employeeId = "emp_unassigned_" + i;
+            createEmployee(employeeId, "未分配" + i, "13900001100" + i, 987657);
+            long now = System.currentTimeMillis();
+            RelationshipEntity dangling = new RelationshipEntity();
+            dangling.employeeId = employeeId;
+            dangling.organizationId = 987657;
+            dangling.depth = 1;
+            dangling.bottom = true;
+            dangling.createDt = now;
+            dangling.updateDt = now;
+            relationshipEntityRepository.save(dangling);
+        }
+        loginSuper();
+
+        PageResponse<EmployeePojo> page0 = (PageResponse<EmployeePojo>)
+                service.queryUnassignedEmployees(0, 2).getResult();
+        assertEquals(3, page0.totalCount);
+        assertEquals(2, page0.contents.size());
+
+        PageResponse<EmployeePojo> page1 = (PageResponse<EmployeePojo>)
+                service.queryUnassignedEmployees(1, 2).getResult();
+        assertEquals(1, page1.contents.size());
+        assertTrue(page0.contents.stream().noneMatch(a -> page1.contents.stream()
+                .anyMatch(b -> a.employeeId.equals(b.employeeId))));
     }
 }

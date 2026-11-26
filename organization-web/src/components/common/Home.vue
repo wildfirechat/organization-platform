@@ -85,6 +85,7 @@ export default {
 
     created() {
         this.userStore.getAccount();
+        this.userStore.fetchMe();
         this.orgStore.getRootOrganizationsWithChildren();
     },
 

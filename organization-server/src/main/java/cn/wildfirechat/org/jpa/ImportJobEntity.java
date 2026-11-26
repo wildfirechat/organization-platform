@@ -39,4 +39,12 @@ public class ImportJobEntity implements Serializable {
 
     @Column(name = "update_dt")
     public long updateDt;
+
+    /** 提交导入的管理员账号；普通管理员只能查询自己的任务 */
+    @Column(length = 64, name = "operator_account")
+    public String operatorAccount;
+
+    /** 导入时使用的管理范围快照（JSON），正式执行前用于复检 */
+    @Column(length = 4000, name = "scope_snapshot")
+    public String scopeSnapshot;
 }

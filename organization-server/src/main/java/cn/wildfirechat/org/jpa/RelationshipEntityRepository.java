@@ -5,12 +5,25 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
 public interface RelationshipEntityRepository extends CrudRepository<RelationshipEntity, RelationshipID> {
     @Query(value = "select * from t_relationship where employee_id = ?1", nativeQuery = true)
     List<RelationshipEntity> getEmployeeRelationships(String employeeId);
+
+    /** 员工直接任职的部门（bottom=true），用于任职迁移与离职处理 */
+    @Query("select r from RelationshipEntity r where r.employeeId = ?1 and r.bottom = true")
+    List<RelationshipEntity> getEmployeeBottomRelationships(String employeeId);
+
+    /** 全量直接任职关系，迁移时一次性加载，避免逐人查询 */
+    @Query("select r from RelationshipEntity r where r.bottom = true")
+    List<RelationshipEntity> findAllBottomRelationships();
+
+    /** 这批部门下的直接任职关系（bottom=true） */
+    @Query("select r from RelationshipEntity r where r.organizationId in (?1) and r.bottom = true")
+    List<RelationshipEntity> getBottomRelationshipsByOrganizations(Collection<Integer> organizationIds);
 
     @Query(value = "select * from t_relationship where organization_id = ?1 and depth >= ?2", nativeQuery = true)
     List<RelationshipEntity> getOrganizationRelationshipsBelowDepth(int organizationId, int depth);

@@ -36,7 +36,13 @@ public class RestResult {
         ERROR_IM_SERVER_ERROR(32, "IM服务错误"),
         ERROR_CANNOT_DELETE_ORGANIZATION_MANAGER(33, " 不能删除组织负责人，应先将组织负责人更新为其他人"),
         ERROR_CODE_NOT_CONFIG_OSS(34, "未配置 OSS"),
-        ERROR_ORGANIZATION_HAS_EMPLOYEES(35, "组织下还有员工，不能删除");
+        ERROR_LAST_SUPER_ADMIN(35, "必须保留至少一名可用的超级管理员"),
+        ERROR_ACCOUNT_DISABLED(36, "账号已停用"),
+        ERROR_EMPLOYMENT_NOT_EXIST(37, "任职关系不存在"),
+        ERROR_ORGANIZATION_DISABLED(38, "组织已停用，不能进行此操作"),
+        ERROR_CANNOT_DELETE_SELF(39, "不能删除或停用当前登录账号"),
+        ERROR_DATA_CONFLICT(40, "数据冲突，请刷新后重试或联系超级管理员"),
+        ERROR_ORGANIZATION_HAS_EMPLOYEES(41, "组织下还有员工，不能删除");
         public int code;
         public String msg;
 

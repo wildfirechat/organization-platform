@@ -55,7 +55,15 @@ export default {
     },
     computed: {
         displayName() {
-            return (this.account && (this.account.displayName || this.account.name)) || '—';
+            const account = this.account;
+            if (!account) {
+                return '—';
+            }
+            if (typeof account === 'string') {
+                return account;
+            }
+            // 管理后台账号不是IM用户，直接用管理员ID/账号展示，不再加载IM用户资料
+            return account.displayName || account.name || account.userId || account.account || '—';
         },
         initials() {
             return this.displayName === '—' ? '' : this.displayName.slice(0, 1).toUpperCase();

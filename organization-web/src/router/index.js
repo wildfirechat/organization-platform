@@ -30,6 +30,11 @@ const routes = [
                 meta: {title: '高管管理'}
             },
             {
+                path: '/organization/company-robot',
+                component: () => import('../components/page/organization/CompanyRobot.vue'),
+                meta: {title: '机器人管理'}
+            },
+            {
                 path: '/organization/departmentanduser/import-member',
                 component: () => import('../components/page/organization/ImportMember.vue'),
                 meta: {title: '批量导入成员'}
@@ -38,6 +43,16 @@ const routes = [
                 path: '/organization/logs',
                 component: () => import('../components/page/organization/OperationLog.vue'),
                 meta: {title: '操作日志'}
+            },
+            {
+                path: '/admin/admins',
+                component: () => import('../components/page/admin/AdminManage.vue'),
+                meta: {title: '管理员与权限'}
+            },
+            {
+                path: '/admin/client-settings',
+                component: () => import('../components/page/admin/ClientSettings.vue'),
+                meta: {title: '客户端设置'}
             },
             {
                 path: '/updatePwd',

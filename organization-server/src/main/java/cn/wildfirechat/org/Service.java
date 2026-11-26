@@ -34,12 +34,18 @@ public interface Service {
     RestResult repairOrganizationGroup(int id) throws IMServerException;
 
     RestResult createEmployee(EmployeePojo employeePojo) throws Exception;
-    RestResult updateEmployee(EmployeePojo employeePojo) throws IMServerException;
+    RestResult updateEmployee(EmployeePojo employeePojo) throws Exception;
     RestResult moveEmployee(String employeeId, List<Integer> organizations) throws Exception;
     RestResult queryEmployee(String employeeId);
     RestResult queryEmployeeEx(String employeeId);
     RestResult queryListEmployee(List<String> employeeIds);
     RestResult deleteEmployee(String employeeId, boolean destroyIMUser) throws Exception;
+    /** 移出部门：只处理该部门任职 */
+    RestResult removeFromDepartment(String employeeId, int departmentId);
+    /** 从本公司离职：只处理本公司任职，无有效任职时自动删除 IM 用户 */
+    RestResult leaveCompany(String employeeId, int companyId) throws Exception;
+    /** 跨公司调动（仅超级管理员） */
+    RestResult transferCompany(String employeeId, int fromCompanyId, int toCompanyId, int toDepartmentId, EmployeePojo employeeInfo) throws Exception;
     RestResult searchEmployee(String keyword, int organizationId, boolean root, int page, int count);
     RestResult updateEmployeePassword(String employeeId, String password) throws Exception;
 
@@ -52,17 +58,27 @@ public interface Service {
     RestResult queryUnassignedEmployees(int page, int count);
     RestResult importOrganization(MultipartFile file);
     RestResult queryImportJob(String jobId);
+    /** 导入预检错误明细（普通管理员只能查自己的任务） */
+    RestResult queryImportJobErrors(String jobId, int page, int count);
     RestResult resetAll();
 
     /** 高管名单：与员工表 join，按加入时间倒序 */
-    RestResult listExecutives();
+    RestResult listExecutives(int companyId);
     /** 批量加入高管名单（已存在的忽略）；返回实际新增数量 */
-    RestResult addExecutives(List<String> employeeIds);
+    RestResult addExecutives(int companyId, List<String> employeeIds);
     /** 移出高管名单 */
-    RestResult deleteExecutive(String employeeId);
+    RestResult deleteExecutive(int companyId, String employeeId);
+
+    /** 当前登录主体 ID（管理员账号或客户端员工 ID），无登录态时返回 null */
+    String getUserId();
+
+    /** 组织所属公司，用于操作日志归属与前端展示 */
+    int companyIdOf(int organizationId);
 
     void recordOpLog(String operation, String value, boolean success);
     void recordOpLog(String userId, String operation, String value, boolean success);
+    void recordOpLog(String userId, String operation, String value, boolean success,
+                     int companyId, String targetType, String targetId);
     RestResult getLogs(int page, int count);
     RestResult clearOperationLogs();
 }

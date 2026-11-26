@@ -30,12 +30,30 @@ public class ApiController {
     @Autowired
     private Service mService;
 
+    @Autowired
+    private cn.wildfirechat.org.config.SystemConfigService systemConfigService;
+
+    @Autowired
+    private cn.wildfirechat.org.robot.CompanyRobotService companyRobotService;
+
     private void recordOpLog(String operation, String value, Object result) {
+        recordOpLog(operation, value, result, 0, null, null);
+    }
+
+    private void recordOpLog(String operation, String value, Object result,
+                             int companyId, String targetType, String targetId) {
         boolean success = false;
         if (result instanceof RestResult) {
             success = ((RestResult) result).getCode() == 0;
         }
-        mService.recordOpLog(operation, value, success);
+        mService.recordOpLog(mService.getUserId(), operation, value, success, companyId, targetType, targetId);
+    }
+
+    @ResponseBody
+    @ExceptionHandler(cn.wildfirechat.org.exception.ScopeDeniedException.class)
+    public Object handleScopeDenied(cn.wildfirechat.org.exception.ScopeDeniedException e) {
+        LOG.warn("Request denied by scope: {}", e.getMessage());
+        return RestResult.error(RestResult.RestCode.ERROR_NO_RIGHT);
     }
 
     @ResponseBody
@@ -81,6 +99,13 @@ public class ApiController {
     /*
     获取当前用户ID，管理后台和客户端都可以使用
      */
+    /** 客户端获取某公司的机器人列表（按 sort 升序） */
+    @PostMapping(value = "company/robots", produces = "application/json;charset=UTF-8")
+    public Object companyRobots(@RequestBody CompanyRobotRequest request) {
+        LOG.info("Request: company robots, companyId: {}", request == null ? 0 : request.companyId);
+        return companyRobotService.listForClient(request);
+    }
+
     @GetMapping(value = "account", produces = "application/json;charset=UTF-8")
     public Object getAccount() {
         LOG.info("Request: getAccount");
@@ -108,7 +133,9 @@ public class ApiController {
     public Object createOrganization(@RequestBody OrganizationPojo organizationPojo) throws Exception {
         LOG.info("Request: createOrganization, name: {}, parentId: {}", organizationPojo.name, organizationPojo.parentId);
         Object result = mService.createOrganization(organizationPojo);
-        recordOpLog("创建部门", "部门ID：" + organizationPojo.id + "，名称：" + organizationPojo.name, result);
+        recordOpLog("创建部门", "部门ID：" + organizationPojo.id + "，名称：" + organizationPojo.name, result,
+                organizationPojo.parentId > 0 ? mService.companyIdOf(organizationPojo.parentId) : 0,
+                "organization", String.valueOf(organizationPojo.id));
         return result;
     }
 
@@ -124,7 +151,8 @@ public class ApiController {
     public Object updateOrganization(@RequestBody OrganizationPojo organizationPojo) throws Exception {
         LOG.info("Request: updateOrganization, id: {}, name: {}", organizationPojo.id, organizationPojo.name);
         Object result = mService.updateOrganization(organizationPojo);
-        recordOpLog("更新部门", "部门ID：" + organizationPojo.id + "，名称：" + organizationPojo.name, result);
+        recordOpLog("更新部门", "部门ID：" + organizationPojo.id + "，名称：" + organizationPojo.name, result,
+                mService.companyIdOf(organizationPojo.id), "organization", String.valueOf(organizationPojo.id));
         return result;
     }
 
@@ -133,7 +161,8 @@ public class ApiController {
     public Object setOrganizationManager(@RequestBody SetOrganizationManagerPojo pojo) throws Exception {
         LOG.info("Request: setOrganizationManager, id: {}, managerId: {}", pojo.id, pojo.managerId);
         Object result = mService.setOrganizationManager(pojo.id, pojo.managerId);
-        recordOpLog("设置部门管理员", "部门ID：" + pojo.id + "，管理员ID：" + pojo.managerId, result);
+        recordOpLog("设置部门管理员", "部门ID：" + pojo.id + "，管理员ID：" + pojo.managerId, result,
+                mService.companyIdOf(pojo.id), "organization", String.valueOf(pojo.id));
         return result;
     }
 
@@ -149,7 +178,8 @@ public class ApiController {
     public Object moveOrganization(@RequestBody MoveOrganizationPojo moveOrganizationPojo) throws Exception {
         LOG.info("Request: moveOrganization, organizationId: {}, newParentId: {}", moveOrganizationPojo.organizationId, moveOrganizationPojo.newParentId);
         Object result = mService.moveOrganization(moveOrganizationPojo.organizationId, moveOrganizationPojo.newParentId);
-        recordOpLog("移动部门", "部门ID：" + moveOrganizationPojo.organizationId + "，新父部门ID：" + moveOrganizationPojo.newParentId, result);
+        recordOpLog("移动部门", "部门ID：" + moveOrganizationPojo.organizationId + "，新父部门ID：" + moveOrganizationPojo.newParentId, result,
+                mService.companyIdOf(moveOrganizationPojo.organizationId), "organization", String.valueOf(moveOrganizationPojo.organizationId));
         return result;
     }
 
@@ -239,7 +269,8 @@ public class ApiController {
     public Object deleteOrganization(@RequestBody OrganizationIdPojo idPojo) throws Exception {
         LOG.info("Request: deleteOrganization, id: {}", idPojo.id);
         Object result = mService.deleteOrganization(idPojo.id);
-        recordOpLog("删除部门", "部门ID：" + idPojo.id, result);
+        recordOpLog("删除部门", "部门ID：" + idPojo.id, result,
+                mService.companyIdOf(idPojo.id), "organization", String.valueOf(idPojo.id));
         return result;
     }
 
@@ -307,7 +338,8 @@ public class ApiController {
     public Object createOrganizationGroup(@RequestBody OrganizationGroupPojo groupPojo) throws Exception {
         LOG.info("Request: createOrganizationGroup, id: {}, groupId: {}", groupPojo.id, groupPojo.groupId);
         Object result = mService.createOrganizationGroup(groupPojo.id, groupPojo.groupId);
-        recordOpLog("创建工作群", "部门ID：" + groupPojo.id + "，群ID：" + groupPojo.groupId, result);
+        recordOpLog("创建工作群", "部门ID：" + groupPojo.id + "，群ID：" + groupPojo.groupId, result,
+                mService.companyIdOf(groupPojo.id), "organization", String.valueOf(groupPojo.id));
         return result;
     }
 
@@ -323,7 +355,8 @@ public class ApiController {
     public Object dismissOrganizationGroup(@RequestBody OrganizationIdPojo idPojo) throws Exception {
         LOG.info("Request: dismissOrganizationGroup, id: {}", idPojo.id);
         Object result = mService.dismissOrganizationGroup(idPojo.id);
-        recordOpLog("解散工作群", "部门ID：" + idPojo.id, result);
+        recordOpLog("解散工作群", "部门ID：" + idPojo.id, result,
+                mService.companyIdOf(idPojo.id), "organization", String.valueOf(idPojo.id));
         return result;
     }
 
@@ -339,7 +372,8 @@ public class ApiController {
     public Object repairOrganizationGroup(@RequestBody OrganizationIdPojo idPojo) throws Exception {
         LOG.info("Request: repairOrganizationGroup, id: {}", idPojo.id);
         Object result = mService.repairOrganizationGroup(idPojo.id);
-        recordOpLog("修复工作群", "部门ID：" + idPojo.id, result);
+        recordOpLog("修复工作群", "部门ID：" + idPojo.id, result,
+                mService.companyIdOf(idPojo.id), "organization", String.valueOf(idPojo.id));
         return result;
     }
 
@@ -355,7 +389,8 @@ public class ApiController {
     public Object createEmployee(@RequestBody EmployeePojo employeePojo) throws Exception {
         LOG.info("Request: createEmployee, employeeId: {}, name: {}, organizationId: {}", employeePojo.employeeId, employeePojo.name, employeePojo.organizationId);
         Object result = mService.createEmployee(employeePojo);
-        recordOpLog("添加新员工", "姓名：" + employeePojo.name + "，手机号：" + employeePojo.mobile + "，用户ID：" + employeePojo.employeeId, result);
+        recordOpLog("添加新员工", "姓名：" + employeePojo.name + "，手机号：" + employeePojo.mobile + "，用户ID：" + employeePojo.employeeId, result,
+                mService.companyIdOf(employeePojo.organizationId), "employee", employeePojo.employeeId);
         return result;
     }
 
@@ -371,7 +406,9 @@ public class ApiController {
     public Object updateEmployee(@RequestBody EmployeePojo employeePojo) throws Exception {
         LOG.info("Request: updateEmployee, employeeId: {}, name: {}", employeePojo.employeeId, employeePojo.name);
         Object result = mService.updateEmployee(employeePojo);
-        recordOpLog("更新员工信息", "姓名：" + employeePojo.name + "，用户ID：" + employeePojo.employeeId, result);
+        recordOpLog("更新员工信息", "姓名：" + employeePojo.name + "，用户ID：" + employeePojo.employeeId, result,
+                employeePojo.organizationId > 0 ? mService.companyIdOf(employeePojo.organizationId) : 0,
+                "employee", employeePojo.employeeId);
         return result;
     }
 
@@ -387,7 +424,10 @@ public class ApiController {
     public Object moveEmployee(@RequestBody MoveEmployeePojo moveEmployeePojo) throws Exception {
         LOG.info("Request: moveEmployee, employeeId: {}, organizations: {}", moveEmployeePojo.employeeId, moveEmployeePojo.organizations);
         Object result = mService.moveEmployee(moveEmployeePojo.employeeId, moveEmployeePojo.organizations);
-        recordOpLog("员工转移部门", "用户ID：" + moveEmployeePojo.employeeId + "，目标部门：" + moveEmployeePojo.organizations, result);
+        recordOpLog("员工转移部门", "用户ID：" + moveEmployeePojo.employeeId + "，目标部门：" + moveEmployeePojo.organizations, result,
+                moveEmployeePojo.organizations == null || moveEmployeePojo.organizations.isEmpty() ? 0
+                        : mService.companyIdOf(moveEmployeePojo.organizations.get(0)),
+                "employee", moveEmployeePojo.employeeId);
         return result;
     }
 
@@ -458,7 +498,7 @@ public class ApiController {
     public Object updateEmployeePassword(@RequestBody UpdateEmployeePasswordRequest request) throws Exception {
         LOG.info("Request: updateEmployeePassword, employeeId: {}", request.getEmployeeId());
         Object result = mService.updateEmployeePassword(request.getEmployeeId(), request.getPassword());
-        recordOpLog("修改员工密码", "用户ID：" + request.getEmployeeId(), result);
+        recordOpLog("修改员工密码", "用户ID：" + request.getEmployeeId(), result, 0, "employee", request.getEmployeeId());
         return result;
     }
 
@@ -466,9 +506,10 @@ public class ApiController {
     高管名单：列表（连员工表）、批量添加、移除
      */
     @PostMapping(value = "executive/list", produces = "application/json;charset=UTF-8")
-    public Object listExecutives() {
-        LOG.info("Request: listExecutives");
-        return mService.listExecutives();
+    public Object listExecutives(@RequestBody(required = false) ExecutiveRequest request) {
+        int companyId = request == null ? 0 : request.companyId;
+        LOG.info("Request: listExecutives, companyId: {}", companyId);
+        return mService.listExecutives(companyId);
     }
 
     @Transactional
@@ -478,17 +519,20 @@ public class ApiController {
         if ((ids == null || ids.isEmpty()) && request.employeeId != null && !request.employeeId.isEmpty()) {
             ids = Collections.singletonList(request.employeeId);
         }
-        LOG.info("Request: addExecutives, employeeIds: {}", ids);
-        Object result = mService.addExecutives(ids);
-        recordOpLog("添加高管", "用户ID：" + ids, result);
+        LOG.info("Request: addExecutives, companyId: {}, employeeIds: {}", request.companyId, ids);
+        Object result = mService.addExecutives(request.companyId, ids);
+        recordOpLog("添加高管", "公司ID：" + request.companyId + "，用户ID：" + ids, result,
+                request.companyId, "executive", ids == null ? null : ids.toString());
         return result;
     }
 
     @PostMapping(value = "executive/delete", produces = "application/json;charset=UTF-8")
     public Object deleteExecutive(@RequestBody ExecutiveRequest request) {
-        LOG.info("Request: deleteExecutive, employeeId: {}", request.employeeId);
-        Object result = mService.deleteExecutive(request.employeeId);
-        recordOpLog("移除高管", "用户ID：" + request.employeeId, result);
+        LOG.info("Request: deleteExecutive, companyId: {}, employeeId: {}",
+                request.companyId, request.employeeId);
+        Object result = mService.deleteExecutive(request.companyId, request.employeeId);
+        recordOpLog("移除高管", "公司ID：" + request.companyId + "，用户ID：" + request.employeeId, result,
+                request.companyId, "executive", request.employeeId);
         return result;
     }
 
@@ -554,6 +598,54 @@ public class ApiController {
         }
     }
 
+    /**
+     * 客户端通讯录版本号：组织/人员/可见性变更后自增，客户端据此判断是否需要刷新缓存
+     */
+    @GetMapping(value = "org_version", produces = "application/json;charset=UTF-8")
+    public Object getOrgVersion() {
+        return RestResult.ok(systemConfigService.getOrgVersion());
+    }
+
+    /**
+     * 移出部门：只处理该部门任职，需要该部门的管理权限
+     */
+    @Transactional
+    @PostMapping(value = "employee/remove_department", produces = "application/json;charset=UTF-8")
+    public Object removeEmployeeFromDepartment(@RequestBody EmployeeCompanyOperationPojo pojo) throws Exception {
+        LOG.info("Request: removeEmployeeFromDepartment, employeeId: {}, departmentId: {}", pojo.employeeId, pojo.departmentId);
+        Object result = mService.removeFromDepartment(pojo.employeeId, pojo.departmentId);
+        recordOpLog("移出部门", "用户ID：" + pojo.employeeId + "，部门ID：" + pojo.departmentId, result,
+                mService.companyIdOf(pojo.departmentId), "employee", pojo.employeeId);
+        return result;
+    }
+
+    /**
+     * 从本公司离职：只处理本公司任职；无任何有效任职时系统自动删除 IM 用户
+     */
+    @Transactional
+    @PostMapping(value = "employee/leave_company", produces = "application/json;charset=UTF-8")
+    public Object leaveCompany(@RequestBody EmployeeCompanyOperationPojo pojo) throws Exception {
+        LOG.info("Request: leaveCompany, employeeId: {}, companyId: {}", pojo.employeeId, pojo.companyId);
+        Object result = mService.leaveCompany(pojo.employeeId, pojo.companyId);
+        recordOpLog("本公司离职", "用户ID：" + pojo.employeeId + "，公司ID：" + pojo.companyId, result,
+                pojo.companyId, "employee", pojo.employeeId);
+        return result;
+    }
+
+    /**
+     * 跨公司调动（仅超级管理员）
+     */
+    @Transactional
+    @PostMapping(value = "employee/transfer_company", produces = "application/json;charset=UTF-8")
+    public Object transferCompany(@RequestBody EmployeeCompanyOperationPojo pojo) throws Exception {
+        LOG.info("Request: transferCompany, employeeId: {}, {} -> {}", pojo.employeeId, pojo.fromCompanyId, pojo.toCompanyId);
+        Object result = mService.transferCompany(pojo.employeeId, pojo.fromCompanyId, pojo.toCompanyId,
+                pojo.toDepartmentId, pojo.employment);
+        recordOpLog("跨公司调动", "用户ID：" + pojo.employeeId + "，从公司：" + pojo.fromCompanyId + "，到公司：" + pojo.toCompanyId, result,
+                pojo.toCompanyId, "employee", pojo.employeeId);
+        return result;
+    }
+
     @ResponseBody
     @PostMapping(value = "/import")
     public Object uploadFiles(@RequestParam("file") MultipartFile file) throws IOException {
@@ -568,6 +660,18 @@ public class ApiController {
     public Object queryImportJob(@PathVariable("jobId") String jobId) {
         LOG.info("Request: queryImportJob, jobId: {}", jobId);
         return mService.queryImportJob(jobId);
+    }
+
+    /**
+     * 导入预检错误明细：整文件预检会汇总全部错误，前端按行号定位
+     */
+    @ResponseBody
+    @GetMapping(value = "/import/{jobId}/errors", produces = "application/json;charset=UTF-8")
+    public Object queryImportJobErrors(@PathVariable("jobId") String jobId,
+                                       @RequestParam(name = "page", defaultValue = "0") int page,
+                                       @RequestParam(name = "count", defaultValue = "100") int count) {
+        LOG.info("Request: queryImportJobErrors, jobId: {}, page: {}, count: {}", jobId, page, count);
+        return mService.queryImportJobErrors(jobId, page, count);
     }
 
     @ResponseBody
