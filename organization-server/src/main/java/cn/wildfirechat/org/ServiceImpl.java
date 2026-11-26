@@ -1491,14 +1491,31 @@ public class ServiceImpl implements Service {
                 return RestResult.result(ERROR_DATA_CONFLICT, "公司仍被管理员授权引用，请先收回授权");
             }
         } else if (!members.isEmpty()) {
-            if (!scope.isPlatformAdmin()) {
-                // 部门里还有人时，普通管理员必须先移出/调动，不能直接删
-                return RestResult.result(ERROR_OGR_CHILD_NOT_EMPTY, "部门下还有成员，请先移出或调动");
+            // 部门里有员工：直属员工中没有本公司其它部门的会移动到上级部门；
+            // 同时属于本公司其它部门的只移除本部门关系；不结束任职、不影响 IM。
+            int parentDepartmentId = optional.get().parentId;
+            if (parentDepartmentId <= 0) {
+                return RestResult.error(ERROR_ORGANIZATION_NOT_EXIST);
             }
             for (String employeeId : new ArrayList<>(members)) {
-                RestResult removed = employeeDomainService.removeFromDepartment(employeeId, id);
-                if (removed.getCode() != SUCCESS.code) {
-                    return removed;
+                boolean hasSameCompanyOtherDepartment = false;
+                int companyId = organizationTreeCache.companyOf(id);
+                for (EmploymentDeptEntity department : employmentDeptRepository
+                        .findByEmployeeIdAndStatus(employeeId, EmploymentDeptEntity.STATUS_ACTIVE)) {
+                    if (department.departmentId != id && department.companyId == companyId) {
+                        hasSameCompanyOtherDepartment = true;
+                        break;
+                    }
+                }
+                if (!hasSameCompanyOtherDepartment && !scope.isPlatformAdmin()
+                        && !scope.canManageOrg(parentDepartmentId)) {
+                    return RestResult.result(ERROR_NO_RIGHT,
+                            "上级部门不在您的管理范围，无法自动移动员工；请先调整员工任职或由超级管理员删除");
+                }
+                RestResult moved = employeeDomainService.moveToParentOnDepartmentDelete(
+                        employeeId, id, parentDepartmentId);
+                if (moved.getCode() != SUCCESS.code) {
+                    return moved;
                 }
             }
         }
@@ -3228,12 +3245,9 @@ public class ServiceImpl implements Service {
             return RestResult.ok(info);
         }
 
-        // 普通部门：普通管理员有成员时不允许删；平台管理员删除时会逐个移出成员，需要提示真实去向
-        if (!scope.isPlatformAdmin() && info.employeeCount > 0) {
-            info.canDelete = false;
-            info.message = "部门下还有 " + info.employeeCount + " 名成员，请先移出或调动";
-            return RestResult.ok(info);
-        }
+        // 普通部门：有员工时允许删除，但员工去向必须说明清楚：
+        //   - 本公司没有其它部门的员工 → 移动到上级部门；
+        //   - 本公司还有其它部门的员工 → 仅移出本部门，保留其它部门任职。
         if (info.employeeCount == 0) {
             info.canDelete = true;
             info.message = "确定删除部门「" + organization.name + "」吗？";
@@ -3243,51 +3257,43 @@ public class ServiceImpl implements Service {
         int companyId = organizationTreeCache.companyOf(id);
         for (String employeeId : members) {
             boolean sameCompanyOtherDepartment = false;
-            boolean otherCompanyActive = false;
             for (EmploymentDeptEntity dept : employmentDeptRepository
                     .findByEmployeeIdAndStatus(employeeId, EmploymentDeptEntity.STATUS_ACTIVE)) {
-                if (dept.departmentId == id) {
-                    continue;
-                }
-                if (dept.companyId == companyId) {
+                if (dept.departmentId != id && dept.companyId == companyId) {
                     sameCompanyOtherDepartment = true;
-                } else {
-                    otherCompanyActive = true;
-                }
-            }
-            // 雇佣关系存在但部门关系缺失的兜底判断
-            if (!sameCompanyOtherDepartment) {
-                for (EmploymentEntity employment : employmentRepository
-                        .findByEmployeeIdAndStatus(employeeId, EmploymentEntity.STATUS_ACTIVE)) {
-                    if (employment.companyId != companyId && !hasActiveDepartment(employeeId, employment.companyId)) {
-                        otherCompanyActive = true;
-                    }
+                    break;
                 }
             }
             if (sameCompanyOtherDepartment) {
                 info.keepOtherDepartmentCount++;
-            } else if (otherCompanyActive) {
-                info.leaveCompanyCount++;
             } else {
-                info.leaveAllCount++;
+                info.moveToParentCount++;
             }
         }
 
-        StringBuilder message = new StringBuilder();
-        message.append("该部门下共 ").append(info.employeeCount).append(" 名员工：");
-        List<String> details = new ArrayList<>();
-        if (info.keepOtherDepartmentCount > 0) {
-            details.add(info.keepOtherDepartmentCount + " 名仍属于其它部门，仅移出本部门");
+        int parentDepartmentId = organization.parentId;
+        if (info.moveToParentCount > 0 && !scope.isPlatformAdmin()
+                && !scope.canManageOrg(parentDepartmentId)) {
+            info.canDelete = false;
+            info.message = "该部门下 " + info.moveToParentCount
+                    + " 名员工需要移动到上级部门，但上级部门不在您的管理范围；请先调整员工任职或由超级管理员删除";
+            return RestResult.ok(info);
         }
-        if (info.leaveCompanyCount > 0) {
-            details.add(info.leaveCompanyCount + " 名将结束本公司任职（保留 IM 用户）");
+
+        if (info.moveToParentCount > 0 && info.keepOtherDepartmentCount == 0) {
+            info.canDelete = true;
+            info.message = "该部门下 " + info.moveToParentCount + " 名员工将移动到上级部门「"
+                    + (info.parentName == null ? "" : info.parentName) + "」，是否继续？";
+        } else if (info.moveToParentCount == 0) {
+            info.canDelete = true;
+            info.message = "该部门下 " + info.keepOtherDepartmentCount
+                    + " 名员工同时属于本公司其它部门，删除后仅移出本部门（保留其它部门任职），是否继续？";
+        } else {
+            info.canDelete = true;
+            info.message = "该部门下共 " + info.employeeCount + " 名员工：其中 " + info.moveToParentCount
+                    + " 名将移动到上级部门「" + (info.parentName == null ? "" : info.parentName) + "」；另外 "
+                    + info.keepOtherDepartmentCount + " 名同时属于本公司其它部门，仅移出本部门（保留其它部门任职），是否继续？";
         }
-        if (info.leaveAllCount > 0) {
-            details.add(info.leaveAllCount + " 名将结束所有任职（自动删除 IM 用户）");
-        }
-        message.append(String.join("；", details)).append("，是否继续？");
-        info.canDelete = true;
-        info.message = message.toString();
         return RestResult.ok(info);
     }
 

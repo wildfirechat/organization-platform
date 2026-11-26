@@ -119,15 +119,14 @@ class OrganizationDeleteAndUnassignedTests extends H2IntegrationTestSupport {
         assertTrue(info.canDelete);
         assertEquals(3, info.employeeCount);
         assertEquals(1, info.keepOtherDepartmentCount);
-        assertEquals(1, info.leaveCompanyCount);
-        assertEquals(1, info.leaveAllCount);
-        assertTrue(info.message.contains("仍属于其它部门，仅移出本部门"), info.message);
-        assertTrue(info.message.contains("结束本公司任职（保留 IM 用户）"), info.message);
-        assertTrue(info.message.contains("结束所有任职（自动删除 IM 用户）"), info.message);
+        // emp_other_company / emp_only 在本公司没有其它部门 -> 移动到上级部门
+        assertEquals(2, info.moveToParentCount);
+        assertTrue(info.message.contains("移动到上级部门"), info.message);
+        assertTrue(info.message.contains("仅移出本部门（保留其它部门任职）"), info.message);
     }
 
     @Test
-    void companyAdminCannotDeleteDepartmentWithMembers() throws Exception {
+    void companyAdminCanDeleteDepartmentWithMembersMovingThemToParent() throws Exception {
         OrganizationEntity company = createCompany("公司");
         OrganizationEntity dept = createDepartment("部门", company.id);
         createEmployee("emp1", "员工1", "13900001006", dept.id);
@@ -137,16 +136,24 @@ class OrganizationDeleteAndUnassignedTests extends H2IntegrationTestSupport {
 
         OrganizationDeleteInfoPojo info = (OrganizationDeleteInfoPojo)
                 service.queryOrganizationDeleteInfo(dept.id).getResult();
-        assertFalse(info.canDelete);
-        assertTrue(info.message.contains("请先移出或调动"), info.message);
+        assertTrue(info.canDelete);
+        assertEquals(1, info.moveToParentCount);
+        assertEquals(0, info.keepOtherDepartmentCount);
+        assertTrue(info.message.contains("移动到上级部门"), info.message);
 
         RestResult result = service.deleteOrganization(dept.id);
-        assertNotEquals(0, result.getCode());
-        assertTrue(organizationEntityRepository.findById(dept.id).isPresent());
+        assertEquals(0, result.getCode(), () -> String.valueOf(result.getResult()));
+        assertFalse(organizationEntityRepository.findById(dept.id).isPresent());
+        // 员工仍然在职，只是部门变成上级部门（公司）
+        assertEquals(EmploymentEntity.STATUS_ACTIVE,
+                employmentRepository.findByEmployeeIdAndCompanyId("emp1", company.id).get().status);
+        assertTrue(employmentDeptRepository
+                .findByEmployeeIdAndCompanyIdAndStatus("emp1", company.id, EmploymentDeptEntity.STATUS_ACTIVE)
+                .stream().anyMatch(d -> d.departmentId == company.id));
     }
 
     @Test
-    void superAdminDeletesDepartmentWithMembersKeepingOtherCompanyEmployment() throws Exception {
+    void deletingDepartmentMovesCrossCompanyEmployeeToParentWithinSameCompany() throws Exception {
         OrganizationEntity companyA = createCompany("A公司");
         OrganizationEntity dept = createDepartment("A部门", companyA.id);
         OrganizationEntity companyB = createCompany("B公司");
@@ -161,10 +168,14 @@ class OrganizationDeleteAndUnassignedTests extends H2IntegrationTestSupport {
         RestResult result = service.deleteOrganization(dept.id);
         assertEquals(0, result.getCode(), () -> String.valueOf(result.getResult()));
         assertFalse(organizationEntityRepository.findById(dept.id).isPresent());
-        assertEquals(EmploymentEntity.STATUS_LEFT,
+        // 两家公司任职都保留；A 公司内部移动到上级部门（公司节点）
+        assertEquals(EmploymentEntity.STATUS_ACTIVE,
                 employmentRepository.findByEmployeeIdAndCompanyId("emp_multi_company", companyA.id).get().status);
         assertEquals(EmploymentEntity.STATUS_ACTIVE,
                 employmentRepository.findByEmployeeIdAndCompanyId("emp_multi_company", companyB.id).get().status);
+        assertTrue(employmentDeptRepository
+                .findByEmployeeIdAndCompanyIdAndStatus("emp_multi_company", companyA.id, EmploymentDeptEntity.STATUS_ACTIVE)
+                .stream().anyMatch(d -> d.departmentId == companyA.id));
     }
 
     @Test

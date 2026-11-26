@@ -252,6 +252,55 @@ public class EmployeeDomainService {
 
     // ------------------------------------------------------------------ 调整部门
 
+    /**
+     * 删除部门时处理该部门成员：
+     * - 员工在本公司还有其它部门任职 → 只移除本部门关系，保留其它部门；
+     * - 员工在本公司没有其它部门 → 把任职移动到上级部门（保留雇佣关系、IM 用户不变）；
+     * 与“移出部门”不同，这里不会结束公司任职、不会删除 IM 用户。
+     */
+    @Transactional
+    public RestResult moveToParentOnDepartmentDelete(String employeeId, int departmentId, int parentDepartmentId) {
+        int companyId = organizationTreeCache.companyOf(departmentId);
+        if (companyId <= 0 || organizationTreeCache.companyOf(parentDepartmentId) != companyId) {
+            return RestResult.error(ERROR_ORGANIZATION_NOT_EXIST);
+        }
+        EmploymentDeptId id = new EmploymentDeptId(employeeId, departmentId);
+        Optional<EmploymentDeptEntity> optional = employmentDeptRepository.findById(id);
+        if (!optional.isPresent() || optional.get().status != EmploymentDeptEntity.STATUS_ACTIVE) {
+            return RestResult.error(ERROR_EMPLOYMENT_NOT_EXIST);
+        }
+        long now = System.currentTimeMillis();
+        EmploymentDeptEntity deleted = optional.get();
+        boolean wasPrimary = deleted.isPrimary;
+        deleted.status = EmploymentDeptEntity.STATUS_LEFT;
+        deleted.isPrimary = false;
+        deleted.updateDt = now;
+        employmentDeptRepository.save(deleted);
+
+        boolean hasSameCompanyOtherDepartment = false;
+        for (EmploymentDeptEntity dept : employmentDeptRepository
+                .findByEmployeeIdAndCompanyIdAndStatus(employeeId, companyId, EmploymentDeptEntity.STATUS_ACTIVE)) {
+            if (dept.departmentId != departmentId) {
+                hasSameCompanyOtherDepartment = true;
+                break;
+            }
+        }
+        if (hasSameCompanyOtherDepartment) {
+            // 本公司还有其它部门：只需要保证主部门存在
+            ensurePrimaryDepartment(employeeId, companyId, now);
+        } else {
+            // 本公司已无其它部门：任职移动到上级部门，保持在职
+            ensureEmployment(employeeId, companyId, now);
+            upsertEmploymentDept(employeeId, companyId, parentDepartmentId, true, deleted.sort, now);
+        }
+        SyncResult sync = syncRelationships(employeeId);
+        syncGroups(employeeId, sync);
+        refreshPrimaryMirror(employeeId);
+        systemConfigService.bumpOrgVersion();
+        return RestResult.ok(null);
+    }
+
+
     @Transactional
     public RestResult move(String employeeId, List<Integer> organizations) throws Exception {
         if (isBlank(employeeId) || organizations == null || organizations.isEmpty()) {
