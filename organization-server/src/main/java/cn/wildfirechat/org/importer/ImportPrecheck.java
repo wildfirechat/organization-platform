@@ -78,7 +78,6 @@ public class ImportPrecheck {
 
         Set<String> fileMobiles = new HashSet<>();
         Set<String> fileUserIds = new HashSet<>();
-        Set<String> fileEmails = new HashSet<>();
         Map<String, Integer> jobNumberInFile = new HashMap<>();
         Map<String, Integer> mobileRow = new HashMap<>();
 
@@ -119,9 +118,6 @@ public class ImportPrecheck {
                 }
                 if (!isBlank(data.userId) && !fileUserIds.add(data.userId)) {
                     result.addError(rowIndex, "用户ID", "文件内用户ID重复：" + data.userId);
-                }
-                if (!isBlank(data.email) && !fileEmails.add(data.email)) {
-                    result.addError(rowIndex, "邮箱", "文件内邮箱重复：" + data.email);
                 }
                 if (!isBlank(data.jobNumber)) {
                     Set<String> companies = companiesOfPaths(data.leafPaths);
@@ -218,10 +214,6 @@ public class ImportPrecheck {
             valid = false;
         } else if (!data.mobile.matches("^[0-9]{6,20}$")) {
             result.addError(rowNo, "手机号", "手机号格式不正确：" + data.mobile);
-            valid = false;
-        }
-        if (!isBlank(data.email) && !data.email.matches("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")) {
-            result.addError(rowNo, "邮箱", "邮箱格式不正确：" + data.email);
             valid = false;
         }
         if (isBlank(data.department)) {
@@ -396,14 +388,10 @@ public class ImportPrecheck {
 
     private void matchExistingEmployees(PrecheckResult result) {
         Set<String> mobiles = new HashSet<>();
-        Set<String> emails = new HashSet<>();
         Set<String> userIds = new HashSet<>();
         for (ImportRow row : result.rows) {
             if (row.mobile != null) {
                 mobiles.add(row.mobile);
-            }
-            if (!isBlank(row.email)) {
-                emails.add(row.email);
             }
             if (!isBlank(row.userId)) {
                 userIds.add(row.userId);
@@ -414,14 +402,6 @@ public class ImportPrecheck {
             for (EmployeeEntity employee : employeeEntityRepository.findByMobileIn(batch)) {
                 if (employee.mobile != null) {
                     byMobile.put(employee.mobile, employee);
-                }
-            }
-        }
-        Map<String, EmployeeEntity> byEmail = new HashMap<>();
-        for (List<String> batch : partition(new ArrayList<>(emails))) {
-            for (EmployeeEntity employee : employeeEntityRepository.findByEmailIn(batch)) {
-                if (employee.email != null) {
-                    byEmail.put(employee.email, employee);
                 }
             }
         }
@@ -441,9 +421,6 @@ public class ImportPrecheck {
             if (byMobile.containsKey(row.mobile)) {
                 candidates.add(byMobile.get(row.mobile));
             }
-            if (!isBlank(row.email) && byEmail.containsKey(row.email)) {
-                candidates.add(byEmail.get(row.email));
-            }
             if (candidates.isEmpty()) {
                 continue;
             }
@@ -461,13 +438,10 @@ public class ImportPrecheck {
             }
             matched = first;
             row.existingEmployeeId = matched.employeeId;
-            if (!isBlank(row.password)) {
-                result.addError(row.rowNo, "登录密码", "已存在人员不能用导入文件中的密码覆盖原有密码");
-            }
+            // 已存在人员的密码列直接跳过：不覆盖原密码，也不报错
             if (!equalsText(row.name, matched.name)
-                    || !equalsText(row.mobile, matched.mobile)
-                    || (!isBlank(row.email) && !equalsText(row.email, matched.email))) {
-                result.addError(row.rowNo, "个人资料", "人员已存在（" + matched.employeeId + "）且姓名/手机号/邮箱与现有资料不一致，不能通过导入修改全局个人资料");
+                    || !equalsText(row.mobile, matched.mobile)) {
+                result.addError(row.rowNo, "个人资料", "人员已存在（" + matched.employeeId + "）且姓名/手机号与现有资料不一致，不能通过导入修改全局个人资料");
             }
         }
     }

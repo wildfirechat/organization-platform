@@ -200,7 +200,7 @@ class ImportPrecheckH2Tests {
 
     @Test
     @Transactional
-    void passwordForExistingEmployeeIsRejected() throws Exception {
+    void passwordForExistingEmployeeIsSkippedWithoutError() throws Exception {
         EmployeeEntity employee = new EmployeeEntity();
         employee.employeeId = "emp_existing_2";
         employee.name = "赵六";
@@ -214,7 +214,42 @@ class ImportPrecheckH2Tests {
         data[15] = "123456";
         File file = workbook(Collections.singletonList(data));
         PrecheckResult result = importPrecheck.validate(file, ScopeContext.platform(false));
-        assertTrue(result.errors.stream().anyMatch(e -> "登录密码".equals(e.column)));
+        // 已存在人员的密码列直接跳过：不覆盖、不报错
+        assertTrue(result.errors.isEmpty(), () -> describe(result));
+        assertEquals("emp_existing_2", result.rows.get(0).existingEmployeeId);
+    }
+
+    @Test
+    @Transactional
+    void duplicateEmailInFileIsAllowed() throws Exception {
+        String[] row1 = row("u1", "张三", "13800000030", "预检测试公司/技术中心/研发部", "否");
+        row1[3] = "same@example.com";
+        String[] row2 = row("u2", "李四", "13800000031", "预检测试公司/技术中心/研发部", "否");
+        row2[3] = "same@example.com";
+        File file = workbook(Arrays.asList(row1, row2));
+        PrecheckResult result = importPrecheck.validate(file, ScopeContext.platform(false));
+        assertTrue(result.errors.isEmpty(), () -> "邮箱重复应允许：" + describe(result));
+    }
+
+    @Test
+    @Transactional
+    void existingEmployeeEmailMismatchIsAllowed() throws Exception {
+        EmployeeEntity employee = new EmployeeEntity();
+        employee.employeeId = "emp_existing_email";
+        employee.name = "钱七";
+        employee.mobile = "13800000032";
+        employee.email = "db@example.com";
+        employee.gender = 1;
+        employee.createDt = System.currentTimeMillis();
+        employee.updateDt = employee.createDt;
+        employeeEntityRepository.save(employee);
+
+        String[] data = row("", "钱七", "13800000032", "预检测试公司/技术中心/研发部", "否");
+        data[3] = "new@example.com";
+        File file = workbook(Collections.singletonList(data));
+        PrecheckResult result = importPrecheck.validate(file, ScopeContext.platform(false));
+        assertTrue(result.errors.isEmpty(), () -> "邮箱不参与一致性校验：" + describe(result));
+        assertEquals("emp_existing_email", result.rows.get(0).existingEmployeeId);
     }
 
     @Test

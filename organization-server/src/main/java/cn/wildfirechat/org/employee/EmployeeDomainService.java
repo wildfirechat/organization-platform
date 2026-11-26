@@ -104,18 +104,11 @@ public class EmployeeDomainService {
                 : employeeEntityRepository.findById(pojo.employeeId).orElse(null);
         EmployeeEntity byMobile = isBlank(pojo.mobile) ? null
                 : employeeEntityRepository.findByMobile(pojo.mobile).orElse(null);
-        EmployeeEntity byEmail = isBlank(pojo.email) ? null
-                : employeeEntityRepository.findByEmail(pojo.email).orElse(null);
         if (byId != null && byMobile != null && !byId.employeeId.equals(byMobile.employeeId)) {
             return RestResult.error(ERROR_DATA_CONFLICT);
         }
-        if (byId != null && byEmail != null && !byId.employeeId.equals(byEmail.employeeId)) {
-            return RestResult.error(ERROR_DATA_CONFLICT);
-        }
-        if (byMobile != null && byEmail != null && !byMobile.employeeId.equals(byEmail.employeeId)) {
-            return RestResult.error(ERROR_DATA_CONFLICT);
-        }
-        EmployeeEntity matched = byId != null ? byId : (byMobile != null ? byMobile : byEmail);
+        // 邮箱允许重复，不再作为关联已有人员的匹配依据
+        EmployeeEntity matched = byId != null ? byId : byMobile;
         long now = System.currentTimeMillis();
         if (matched != null) {
             return linkExisting(matched, pojo, target, companyId, now);
@@ -575,10 +568,32 @@ public class EmployeeDomainService {
         scopeService.requireManageEmployee(employeeId);
         User operator = scopeService.currentAdmin();
         boolean superAdmin = operator != null && operator.isSuperAdmin();
-        List<Integer> companies = employmentRepository.findActiveCompanyIds(employeeId);
-        if (!superAdmin && companies.size() > 1) {
-            // 跨公司人员的全局密码只能由超级管理员重置
-            return RestResult.error(ERROR_NO_RIGHT);
+        if (!superAdmin) {
+            // 只有员工的所有任职都落在当前管理员管理范围内时，才允许修改密码；
+            // 有一条超出范围就要求超级管理员处理（避免影响其它公司的账号）。
+            ScopeContext scope = scopeService.requireAdminScope();
+            List<EmploymentDeptEntity> departments = employmentDeptRepository
+                    .findByEmployeeIdAndStatus(employeeId, EmploymentDeptEntity.STATUS_ACTIVE);
+            for (EmploymentDeptEntity department : departments) {
+                if (!scope.canManageOrg(department.departmentId)) {
+                    return RestResult.result(ERROR_NO_RIGHT.code,
+                            "该员工在超出您管理范围的公司/部门任职，密码需由超级管理员修改", null);
+                }
+            }
+            // 只有公司任职、没有部门任职的兜底
+            for (Integer companyId : employmentRepository.findActiveCompanyIds(employeeId)) {
+                boolean hasManagedDepartment = false;
+                for (EmploymentDeptEntity department : departments) {
+                    if (department.companyId == companyId && scope.canManageOrg(department.departmentId)) {
+                        hasManagedDepartment = true;
+                        break;
+                    }
+                }
+                if (!hasManagedDepartment && !scope.canManageCompany(companyId)) {
+                    return RestResult.result(ERROR_NO_RIGHT.code,
+                            "该员工在超出您管理范围的公司/部门任职，密码需由超级管理员修改", null);
+                }
+            }
         }
         if (userPasswordRepository == null) {
             LOG.warn("Secondary datasource not configured, cannot update password for user: {}", employeeId);
