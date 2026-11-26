@@ -374,29 +374,14 @@ public class ServiceImpl implements Service {
 
     @Override
     public RestResult getAccount() {
-        Subject subject = SecurityUtils.getSubject();
-        if (subject.isAuthenticated()) {
-            Object principal = subject.getPrincipal();
-            User admin = scopeService.currentAdmin();
-            if (admin != null) {
-                OutputApplicationUserInfo adminInfo = new OutputApplicationUserInfo();
-                adminInfo.setUserId(admin.getAccount());
-                adminInfo.setDisplayName(admin.getAccount());
-                return RestResult.ok(adminInfo);
-            }
-            try {
-                IMResult<InputOutputUserInfo> userInfoIMResult = UserAdmin.getUserByUserId((String) principal);
-                if (userInfoIMResult != null && userInfoIMResult.code == 0) {
-                    OutputApplicationUserInfo outputApplicationUserInfo = new OutputApplicationUserInfo();
-                    InputOutputUserInfo userInfo = userInfoIMResult.getResult();
-                    outputApplicationUserInfo.setUserId(userInfo.getUserId());
-                    outputApplicationUserInfo.setDisplayName(userInfo.getDisplayName());
-                    outputApplicationUserInfo.setPortraitUrl(userInfo.getPortrait());
-                    return RestResult.ok(outputApplicationUserInfo);
-                }
-            } catch (Exception e) {
-                LOG.error("getAccount error: {}", e.getMessage());
-            }
+        // 管理后台的账号是 t_user 里的管理员账号，不是 IM 用户：
+        // 不要再用管理员ID去 IM 查询用户资料（查不到会显示成“-”），直接返回管理员ID。
+        User admin = scopeService.currentAdmin();
+        if (admin != null) {
+            OutputApplicationUserInfo adminInfo = new OutputApplicationUserInfo();
+            adminInfo.setUserId(admin.getAccount());
+            adminInfo.setDisplayName(admin.getAccount());
+            return RestResult.ok(adminInfo);
         }
         return RestResult.error(ERROR_NOT_EXIST);
     }
@@ -752,12 +737,17 @@ public class ServiceImpl implements Service {
 
         if (!StringUtils.isNullOrEmpty(entity.groupId)) {
             if (!isEqual(entity.managerId, orgManagerId)) {
-                try {
-                    String groupOwner = StringUtils.isNullOrEmpty(entity.managerId) ? mAdminId : entity.managerId;
-                    GroupAdmin.transferGroup(mAdminId, entity.groupId, groupOwner, null, null);
-                } catch (Exception e) {
-                    LOG.error("Failed to transfer group owner, groupId: {}, newOwner: {}", entity.groupId, entity.managerId, e);
-                    throw new IMServerException();
+                if (StringUtils.isNullOrEmpty(entity.managerId)) {
+                    // 清空部门领导时不转移群主：管理员ID不是IM用户，不能作为群主（IM 会报 not in group）；
+                    // 保持原群主不变，等设置新领导时再转移。
+                    LOG.warn("organization manager cleared, keep group owner unchanged, groupId: {}", entity.groupId);
+                } else {
+                    try {
+                        GroupAdmin.transferGroup(mAdminId, entity.groupId, entity.managerId, null, null);
+                    } catch (Exception e) {
+                        LOG.error("Failed to transfer group owner, groupId: {}, newOwner: {}", entity.groupId, entity.managerId, e);
+                        throw new IMServerException();
+                    }
                 }
             }
             if (!isEqual(entity.name, existing.name)) {
@@ -814,12 +804,16 @@ public class ServiceImpl implements Service {
         entity.updateDt = System.currentTimeMillis();
         organizationEntityRepository.save(entity);
         if (!StringUtils.isNullOrEmpty(entity.groupId)) {
-            try {
-                String groupOwner = StringUtils.isNullOrEmpty(managerId) ? mAdminId : managerId;
-                GroupAdmin.transferGroup(mAdminId, entity.groupId, groupOwner, null, null);
-            } catch (Exception e) {
-                LOG.error("Failed to transfer group owner, groupId: {}, newOwner: {}", entity.groupId, managerId, e);
-                throw new IMServerException();
+            if (StringUtils.isNullOrEmpty(managerId)) {
+                // 清空部门领导时保持原群主，不能把管理员ID（非IM用户）设置为群主
+                LOG.warn("organization manager cleared, keep group owner unchanged, groupId: {}", entity.groupId);
+            } else {
+                try {
+                    GroupAdmin.transferGroup(mAdminId, entity.groupId, managerId, null, null);
+                } catch (Exception e) {
+                    LOG.error("Failed to transfer group owner, groupId: {}, newOwner: {}", entity.groupId, managerId, e);
+                    throw new IMServerException();
+                }
             }
         }
         updateOrganizationMemberCount(entity.id);
@@ -1648,6 +1642,10 @@ public class ServiceImpl implements Service {
             IMResult<PojoGroupInfo> groupInfoIMResult = GroupAdmin.getGroupInfo(entity.groupId);
             if (groupInfoIMResult.getErrorCode() == ErrorCode.ERROR_CODE_NOT_EXIST) {
                 //如果不存在创建
+                if (StringUtils.isNullOrEmpty(entity.managerId)) {
+                    // 群主必须是真实的IM用户，管理员ID不能当群主
+                    return RestResult.error(ERROR_ORG_CREATE_GROUP_NEED_MANAGER);
+                }
                 PojoGroupInfo groupInfo = new PojoGroupInfo();
                 groupInfo.setOwner(entity.managerId);
                 groupInfo.setName(entity.name);

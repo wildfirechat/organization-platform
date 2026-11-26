@@ -35,8 +35,10 @@ export const useUserStore = defineStore('user', {
         this.superAdmin = !!me.superAdmin;
         this.readOnly = !!me.readOnly;
         this.scopes = me.scopes || [];
-        if (me.account) {
-          this.account = me.account;
+        // 注意：me.account 是管理员ID字符串；顶部展示用的是 getAccount() 返回的对象，
+        // 不能用字符串覆盖，否则页面右上角会取不到 displayName 而显示“-”。
+        if (!this.account && me.account) {
+          this.account = {userId: me.account, displayName: me.account};
         }
         return me;
       } catch (e) {
