@@ -1067,7 +1067,9 @@ public class ServiceImpl implements Service {
         if (scope.canReadOrgMembers(id)) {
             List<EmployeeEntity> employees = employeeEntityRepository.findByOrganizationId(id);
             if (employees != null && !employees.isEmpty()) {
-                List<EmployeePojo> assembled = employeeViewAssembler.assemble(employees, scope, null);
+                int companyId = organizationTreeCache.companyOf(id);
+                List<EmployeePojo> assembled = employeeViewAssembler.assemble(employees, scope,
+                        companyId > 0 ? companyId : null);
                 String managerId = optional.get().managerId;
                 for (EmployeePojo pojo : assembled) {
                     if (pojo.employeeId != null && pojo.employeeId.equals(managerId)) {
@@ -1736,17 +1738,13 @@ public class ServiceImpl implements Service {
         return entity;
     }
 
-    private EmployeePojo convertEmployee(EmployeeEntity entity) {
-        return convertEmployee(entity, Collections.emptySet());
-    }
-
     /**
-     * 员工实体 → POJO，带上高管标记。
+     * 员工实体 → POJO（简化路径，不带公司上下文）。
      *
-     * <p>高管标记来自 {@code t_executive}：调用方用 {@link #executiveIds()} 一次查出全部高管 id
-     * 再传进来，避免逐行查库（N+1）。表很小、按主键查，代价可以忽略。
+     * <p>高管标记按公司维度，只能在知道公司时通过 EmployeeViewAssembler 计算；
+     * 这里没有公司上下文，统一置 false，避免把全局标记误当成当前公司的高管。
      */
-    private EmployeePojo convertEmployee(EmployeeEntity entity, Set<String> executiveIds) {
+    private EmployeePojo convertEmployee(EmployeeEntity entity) {
         EmployeePojo pojo = new EmployeePojo();
         pojo.employeeId = entity.employeeId;
         pojo.name = entity.name;
@@ -1766,13 +1764,8 @@ public class ServiceImpl implements Service {
         pojo.gender = entity.gender;
         pojo.createDt = entity.createDt;
         pojo.updateDt = entity.updateDt;
-        pojo.executive = executiveIds != null && executiveIds.contains(entity.employeeId);
+        pojo.executive = false;
         return pojo;
-    }
-
-    /** 全部高管 id（一次查询，表很小）；读员工时批量打标记用，避免 N+1 */
-    private Set<String> executiveIds() {
-        return new HashSet<>(executiveRepository.findExecutiveIds());
     }
 
     @FunctionalInterface
@@ -1937,7 +1930,11 @@ public class ServiceImpl implements Service {
         response.totalPages = entityPage.getTotalPages();
         response.totalCount = (int) entityPage.getTotalElements();
         response.currentPage = page;
-        response.contents = employeeViewAssembler.assemble(entityPage.getContent(), scope, null);
+        Integer preferredCompanyId = organizationId > 0 ? organizationTreeCache.companyOf(organizationId) : null;
+        if (preferredCompanyId != null && preferredCompanyId <= 0) {
+            preferredCompanyId = null;
+        }
+        response.contents = employeeViewAssembler.assemble(entityPage.getContent(), scope, preferredCompanyId);
         ScopeContext adminScope = adminScopeOrNull();
         if (adminScope != null) {
             for (EmployeePojo pojo : response.contents) {
@@ -1960,19 +1957,28 @@ public class ServiceImpl implements Service {
     // ------------------------------------------------------------------ 高管名单
 
     @Override
-    public RestResult listExecutives() {
+    public RestResult listExecutives(int companyId) {
+        if (companyId <= 0) {
+            return RestResult.error(ERROR_INVALID_PARAMETER);
+        }
+        ScopeContext adminScope = scopeService.requireAdminScope();
+        if (!adminScope.canViewCompany(companyId)) {
+            return RestResult.error(ERROR_NO_RIGHT);
+        }
         ReadScope scope = scopeService.resolveReadScope();
-        List<EmployeeEntity> employees = executiveRepository.findExecutiveEmployees();
+        List<EmployeeEntity> employees = executiveRepository.findExecutiveEmployees(companyId);
         Map<String, Long> createdAt = new HashMap<>();
-        executiveRepository.findAll().forEach(e -> createdAt.put(e.employeeId, e.createdAt));
+        executiveRepository.findByCompanyId(companyId)
+                .forEach(executive -> createdAt.put(executive.employeeId, executive.createdAt));
         List<ExecutivePojo> list = new ArrayList<>();
         for (EmployeeEntity employee : employees) {
             if (!canReadEmployee(scope, employee.employeeId)) {
                 continue;
             }
-            EmployeePojo view = employeeViewAssembler.assemble(employee, scope, null);
+            EmployeePojo view = employeeViewAssembler.assemble(employee, scope, companyId);
             ExecutivePojo pojo = new ExecutivePojo();
             pojo.employeeId = view.employeeId;
+            pojo.companyId = companyId;
             pojo.name = view.name;
             pojo.mobile = view.mobile;
             pojo.title = view.title;
@@ -1987,47 +1993,73 @@ public class ServiceImpl implements Service {
     }
 
     @Override
-    public RestResult addExecutives(List<String> employeeIds) {
+    public RestResult addExecutives(int companyId, List<String> employeeIds) {
+        if (companyId <= 0) {
+            return RestResult.error(ERROR_INVALID_PARAMETER);
+        }
         if (employeeIds == null || employeeIds.isEmpty()) {
             return RestResult.error(ERROR_INVALID_PARAMETER);
         }
-        scopeService.requireWritableAdmin();
+        ScopeContext scope = scopeService.requireWritableAdmin();
+        if (!scope.canManageCompany(companyId)) {
+            return RestResult.result(ERROR_NO_RIGHT.code, "没有权限管理该公司的高管", null);
+        }
         Set<String> distinct = new LinkedHashSet<>(employeeIds);
         distinct.removeIf(id -> id == null || id.trim().isEmpty());
         if (distinct.isEmpty()) {
             return RestResult.error(ERROR_INVALID_PARAMETER);
         }
+        List<String> notInCompany = new ArrayList<>();
         for (String employeeId : distinct) {
-            scopeService.requireManageEmployee(employeeId);
+            try {
+                scopeService.requireManageEmployee(employeeId);
+            } catch (cn.wildfirechat.org.exception.ScopeDeniedException e) {
+                return RestResult.result(ERROR_NO_RIGHT.code, "没有权限操作员工：" + employeeId, null);
+            }
+            boolean inCompany = employmentRepository
+                    .findByEmployeeIdAndCompanyId(employeeId, companyId)
+                    .filter(employment -> employment.status == EmploymentEntity.STATUS_ACTIVE)
+                    .isPresent();
+            if (!inCompany) {
+                notInCompany.add(employeeId);
+            }
         }
-        Set<String> existingEmployees = new HashSet<>(employeeEntityRepository.findExistingEmployeeIds(distinct));
-        Set<String> alreadyExecutive = new HashSet<>(executiveRepository.findExistingExecutiveIds(distinct));
+        if (!notInCompany.isEmpty()) {
+            return RestResult.result(ERROR_INVALID_PARAMETER.code,
+                    "以下员工不属于该公司，不能设为该公司高管：" + String.join("、", notInCompany), null);
+        }
+        Set<String> alreadyExecutive = new HashSet<>(
+                executiveRepository.findExistingExecutiveIds(companyId, distinct));
         long now = System.currentTimeMillis();
         List<ExecutiveEntity> toSave = new ArrayList<>();
         for (String employeeId : distinct) {
-            if (existingEmployees.contains(employeeId) && !alreadyExecutive.contains(employeeId)) {
-                ExecutiveEntity entity = new ExecutiveEntity();
-                entity.employeeId = employeeId;
-                entity.createdAt = now;
-                toSave.add(entity);
+            if (alreadyExecutive.contains(employeeId)) {
+                continue;
             }
+            ExecutiveEntity entity = new ExecutiveEntity();
+            entity.employeeId = employeeId;
+            entity.companyId = companyId;
+            entity.createdAt = now;
+            toSave.add(entity);
         }
         executiveRepository.saveAll(toSave);
         Map<String, Object> result = new HashMap<>();
         result.put("added", toSave.size());
-        result.put("total", executiveRepository.count());
+        result.put("total", executiveRepository.countByCompanyId(companyId));
         return RestResult.ok(result);
     }
 
     @Override
-    public RestResult deleteExecutive(String employeeId) {
-        if (employeeId == null || employeeId.trim().isEmpty()) {
+    public RestResult deleteExecutive(int companyId, String employeeId) {
+        if (companyId <= 0 || employeeId == null || employeeId.trim().isEmpty()) {
             return RestResult.error(ERROR_INVALID_PARAMETER);
         }
-        scopeService.requireWritableAdmin();
-        scopeService.requireManageEmployee(employeeId);
-        // 高管记录可能本来就不存在，Spring Data JPA 的 deleteById 会抛异常
-        executiveRepository.findById(employeeId).ifPresent(executiveRepository::delete);
+        ScopeContext scope = scopeService.requireWritableAdmin();
+        if (!scope.canManageCompany(companyId)) {
+            return RestResult.result(ERROR_NO_RIGHT.code, "没有权限管理该公司的高管", null);
+        }
+        executiveRepository.findById(new ExecutiveId(employeeId, companyId))
+                .ifPresent(executiveRepository::delete);
         return RestResult.ok(null);
     }
 
@@ -3310,9 +3342,8 @@ public class ServiceImpl implements Service {
         response.totalPages = entityPage.getTotalPages();
         response.currentPage = page;
         response.contents = new ArrayList<>();
-        Set<String> executiveIds = executiveIds();
         for (EmployeeEntity employee : entityPage.getContent()) {
-            response.contents.add(convertEmployee(employee, executiveIds));
+            response.contents.add(convertEmployee(employee));
         }
         return RestResult.ok(response);
     }

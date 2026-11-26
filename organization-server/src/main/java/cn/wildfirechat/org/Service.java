@@ -63,11 +63,11 @@ public interface Service {
     RestResult resetAll();
 
     /** 高管名单：与员工表 join，按加入时间倒序 */
-    RestResult listExecutives();
+    RestResult listExecutives(int companyId);
     /** 批量加入高管名单（已存在的忽略）；返回实际新增数量 */
-    RestResult addExecutives(List<String> employeeIds);
+    RestResult addExecutives(int companyId, List<String> employeeIds);
     /** 移出高管名单 */
-    RestResult deleteExecutive(String employeeId);
+    RestResult deleteExecutive(int companyId, String employeeId);
 
     /** 当前登录主体 ID（管理员账号或客户端员工 ID），无登录态时返回 null */
     String getUserId();

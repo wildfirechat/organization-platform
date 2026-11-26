@@ -121,24 +121,24 @@ export default {
     /**
      * 高管名单（连员工表返回姓名/手机/部门/职务等）
      */
-    async listExecutives() {
-        return axios.post('/executive/list');
+    async listExecutives(companyId) {
+        return axios.post('/executive/list', {companyId});
     },
 
     /**
      * 批量加入高管名单
      * @param employeeIds 员工 ID 数组
      */
-    async addExecutives(employeeIds) {
-        return axios.post('/executive/add', {employeeIds});
+    async addExecutives(companyId, employeeIds) {
+        return axios.post('/executive/add', {companyId, employeeIds});
     },
 
     /**
      * 移出高管名单
      * @param employeeId 员工 ID
      */
-    async deleteExecutive(employeeId) {
-        return axios.post('/executive/delete', {employeeId});
+    async deleteExecutive(companyId, employeeId) {
+        return axios.post('/executive/delete', {companyId, employeeId});
     },
 
     // ------------------------------------------------------------------ 多公司 / 管理员

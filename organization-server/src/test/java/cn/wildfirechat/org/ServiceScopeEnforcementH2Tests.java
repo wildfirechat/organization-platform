@@ -326,17 +326,22 @@ class ServiceScopeEnforcementH2Tests extends H2IntegrationTestSupport {
         seedEmployment("emp_dev", f.companyA.id, f.dev.id, true, 0, "工程师", "J001");
         createEmployee("emp_b", "李四", "13800000002", f.deptB.id);
         seedEmployment("emp_b", f.companyB.id, f.deptB.id, true, 0, "B", "B001");
-        saveExecutive("emp_dev");
-        saveExecutive("emp_b");
+        saveExecutive("emp_dev", f.companyA.id);
+        saveExecutive("emp_b", f.companyB.id);
 
         createAdminUser("dept_admin", User.ROLE_ADMIN, 0);
         grantScope("dept_admin", f.dev.id);
         bindAdmin("dept_admin", true);
 
         @SuppressWarnings("unchecked")
-        List<ExecutivePojo> list = (List<ExecutivePojo>) service.listExecutives().getResult();
+        List<ExecutivePojo> list = (List<ExecutivePojo>) service.listExecutives(f.companyA.id).getResult();
         assertEquals(1, list.size());
         assertEquals("emp_dev", list.get(0).employeeId);
+        assertEquals(f.companyA.id, list.get(0).companyId);
+
+        // 不在可见范围内的公司，不能查看该公司高管
+        RestResult denied = service.listExecutives(f.companyB.id);
+        assertEquals(RestResult.RestCode.ERROR_NO_RIGHT.code, denied.getCode());
     }
 
     @Test
@@ -352,10 +357,12 @@ class ServiceScopeEnforcementH2Tests extends H2IntegrationTestSupport {
         bindAdmin("dept_admin", true);
 
         PageResponse<OperationLogPojo> page = (PageResponse<OperationLogPojo>) service.getLogs(0, 50).getResult();
+        String visibleCompanyLog = "公司:" + f.companyA.id;
+        String hiddenCompanyLog = "公司:" + f.companyB.id;
         assertTrue(page.contents.stream().anyMatch(l -> l.id > 0 && l.operation.equals("平台操作")));
-        assertTrue(page.contents.stream().noneMatch(l -> "创建部门".equals(l.operation)
-                && l.value != null && l.value.contains("2")));
-        assertTrue(page.contents.stream().anyMatch(l -> "创建部门".equals(l.operation)));
+        // 只能看到 A 公司日志，不能看到 B 公司日志
+        assertTrue(page.contents.stream().anyMatch(l -> visibleCompanyLog.equals(l.value)));
+        assertTrue(page.contents.stream().noneMatch(l -> hiddenCompanyLog.equals(l.value)));
     }
 
     @Test
@@ -717,9 +724,10 @@ class ServiceScopeEnforcementH2Tests extends H2IntegrationTestSupport {
         return pojo;
     }
 
-    private void saveExecutive(String employeeId) {
+    private void saveExecutive(String employeeId, int companyId) {
         ExecutiveEntity entity = new ExecutiveEntity();
         entity.employeeId = employeeId;
+        entity.companyId = companyId;
         entity.createdAt = System.currentTimeMillis();
         executiveRepository.save(entity);
     }
@@ -728,7 +736,7 @@ class ServiceScopeEnforcementH2Tests extends H2IntegrationTestSupport {
         OperationLogEntity entity = new OperationLogEntity();
         entity.userId = "tester";
         entity.operation = operation;
-        entity.operationDesc = companyId == 0 ? "平台操作" : "部门操作:" + companyId;
+        entity.operationDesc = companyId == 0 ? "平台操作" : "公司:" + companyId;
         entity.result = success ? 0 : 1;
         entity.timestamp = System.currentTimeMillis();
         entity.companyId = companyId;

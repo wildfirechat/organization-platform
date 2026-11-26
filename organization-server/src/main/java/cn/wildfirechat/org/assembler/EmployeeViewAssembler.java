@@ -19,6 +19,8 @@ import java.util.*;
  *   <li>再否则取任一有效任职（保证已归档员工也能看到全局资料）。</li>
  * </ol>
  * 绝不返回读范围之外公司的职位/工号等任职信息。
+ *
+ * <p>“是否高管”也按公司维度：以最终展示的任职公司为准，而不是全局高管标记。
  */
 @Component
 public class EmployeeViewAssembler {
@@ -47,14 +49,24 @@ public class EmployeeViewAssembler {
                 .findByEmployeeIdInAndStatus(ids, EmploymentDeptEntity.STATUS_ACTIVE)) {
             departments.computeIfAbsent(dept.employeeId, k -> new ArrayList<>()).add(dept);
         }
-        Set<String> executiveIds = new HashSet<>(executiveRepository.findExecutiveIds());
+
+        Set<Integer> companyIds = new HashSet<>();
+        if (preferredCompanyId != null && preferredCompanyId > 0) {
+            companyIds.add(preferredCompanyId);
+        }
+        for (List<EmploymentEntity> list : employments.values()) {
+            for (EmploymentEntity employment : list) {
+                companyIds.add(employment.companyId);
+            }
+        }
+        Map<Integer, Set<String>> executiveIdsByCompany = executiveIdsByCompany(companyIds);
 
         List<EmployeePojo> result = new ArrayList<>(employees.size());
         for (EmployeeEntity employee : employees) {
             result.add(assemble(employee,
                     employments.getOrDefault(employee.employeeId, Collections.emptyList()),
                     departments.getOrDefault(employee.employeeId, Collections.emptyList()),
-                    scope, preferredCompanyId, executiveIds));
+                    scope, preferredCompanyId, executiveIdsByCompany));
         }
         return result;
     }
@@ -64,8 +76,26 @@ public class EmployeeViewAssembler {
                 .findByEmployeeIdAndStatus(employee.employeeId, EmploymentEntity.STATUS_ACTIVE);
         List<EmploymentDeptEntity> departments = employmentDeptRepository
                 .findByEmployeeIdAndStatus(employee.employeeId, EmploymentDeptEntity.STATUS_ACTIVE);
-        Set<String> executiveIds = new HashSet<>(executiveRepository.findExecutiveIds());
-        return assemble(employee, employments, departments, scope, preferredCompanyId, executiveIds);
+        Set<Integer> companyIds = new HashSet<>();
+        if (preferredCompanyId != null && preferredCompanyId > 0) {
+            companyIds.add(preferredCompanyId);
+        }
+        for (EmploymentEntity employment : employments) {
+            companyIds.add(employment.companyId);
+        }
+        return assemble(employee, employments, departments, scope, preferredCompanyId,
+                executiveIdsByCompany(companyIds));
+    }
+
+    private Map<Integer, Set<String>> executiveIdsByCompany(Collection<Integer> companyIds) {
+        if (companyIds == null || companyIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Integer, Set<String>> result = new HashMap<>();
+        for (ExecutiveEntity executive : executiveRepository.findByCompanyIdIn(companyIds)) {
+            result.computeIfAbsent(executive.companyId, k -> new HashSet<>()).add(executive.employeeId);
+        }
+        return result;
     }
 
     private EmployeePojo assemble(EmployeeEntity employee,
@@ -73,7 +103,7 @@ public class EmployeeViewAssembler {
                                   List<EmploymentDeptEntity> departments,
                                   ReadScope scope,
                                   Integer preferredCompanyId,
-                                  Set<String> executiveIds) {
+                                  Map<Integer, Set<String>> executiveIdsByCompany) {
         EmployeePojo pojo = new EmployeePojo();
         pojo.employeeId = employee.employeeId;
         pojo.name = employee.name;
@@ -83,7 +113,7 @@ public class EmployeeViewAssembler {
         pojo.portraitUrl = employee.portraitUrl;
         pojo.createDt = employee.createDt;
         pojo.updateDt = employee.updateDt;
-        pojo.executive = executiveIds != null && executiveIds.contains(employee.employeeId);
+        pojo.executive = false;
         pojo.organizationId = employee.organizationId;
 
         EmploymentEntity chosen = chooseEmployment(employments, departments, scope, preferredCompanyId);
@@ -99,6 +129,8 @@ public class EmployeeViewAssembler {
         pojo.office = chosen.office;
         pojo.ext = chosen.ext;
         pojo.city = chosen.city;
+        Set<String> executiveIds = executiveIdsByCompany.get(chosen.companyId);
+        pojo.executive = executiveIds != null && executiveIds.contains(employee.employeeId);
 
         EmploymentDeptEntity primary = null;
         EmploymentDeptEntity first = null;

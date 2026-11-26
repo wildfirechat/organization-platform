@@ -79,3 +79,28 @@ SELECT account, role, (password_md5 IS NOT NULL) AS has_password FROM t_user;
 
 生产环境建议在初始化完成后把 `spring.sql.init.mode` 改为 `false`（或删除 `data.sql` 初始化），
 避免每次启动都尝试插入默认管理员。
+
+## 高管表按公司维度升级（不迁移历史高管数据）
+
+多公司版本中 `t_executive` 主键从 `employee_id` 改为 `(employee_id, company_id)`，
+历史高管数据**不做迁移**。升级前需要删除旧表，启动后由 Hibernate 自动创建新表：
+
+```sql
+-- 旧表结构不兼容，直接删除（如需保留旧数据，可先改名备份）
+DROP TABLE IF EXISTS t_executive;
+-- 可选：保留旧数据备份
+-- RENAME TABLE t_executive TO bak_t_executive_YYYYMMDD;
+```
+
+删除后重启服务，`t_executive` 会按新结构自动创建：
+
+```sql
+CREATE TABLE t_executive (
+  employee_id varchar(64) NOT NULL,
+  company_id int NOT NULL,
+  created_at bigint,
+  PRIMARY KEY (employee_id, company_id)
+);
+```
+
+高管需要在管理后台「高管管理」中按公司重新维护。

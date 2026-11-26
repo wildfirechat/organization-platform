@@ -1,14 +1,23 @@
 <template>
     <div class="executive-page">
         <PageHeader title="高管管理"
-                    description="维护高管名单：名单里的员工在组织架构里会带「高管」标记，可随时添加或移除">
+                    description="按公司维护高管名单：名单里的员工在该公司的组织架构里会带「高管」标记">
             <template #extra>
-                <el-button type="primary" :icon="Plus" @click="openAddDialog">添加高管</el-button>
+                <el-select v-model="companyId" placeholder="选择公司" style="width: 220px; margin-right: 12px"
+                           @change="loadExecutives">
+                    <el-option v-for="company in companies" :key="company.id"
+                               :label="company.name" :value="company.id"/>
+                </el-select>
+                <el-button type="primary" :icon="Plus" :disabled="!companyId" @click="openAddDialog">
+                    添加高管
+                </el-button>
             </template>
         </PageHeader>
 
         <div class="wf-panel executive-panel">
-            <el-table :data="executives" v-loading="loading" empty-text="还没有高管，点右上角「添加高管」" height="100%">
+            <el-table :data="executives" v-loading="loading"
+                      :empty-text="companyId ? '该公司还没有高管，点右上角「添加高管」' : '请先选择公司'"
+                      height="100%">
                 <el-table-column label="姓名" min-width="180">
                     <template v-slot="scope">
                         <div class="member-cell">
@@ -51,7 +60,8 @@
         </div>
 
         <el-dialog v-model="showAddDialog" append-to-body title="添加高管" width="760px">
-            <ChooseMember :on-cancel="() => showAddDialog = false" :on-confirm="onChosen"/>
+            <ChooseMember :company-id="companyId"
+                          :on-cancel="() => showAddDialog = false" :on-confirm="onChosen"/>
         </el-dialog>
     </div>
 </template>
@@ -73,19 +83,42 @@ export default {
     data() {
         return {
             Plus,
+            companies: [],
+            companyId: 0,
             executives: [],
             loading: false,
             showAddDialog: false
         }
     },
-    created() {
-        this.loadExecutives();
+    async created() {
+        await this.loadCompanies();
+        await this.loadExecutives();
     },
     methods: {
+        async loadCompanies() {
+            try {
+                if (!this.orgStore.rootOrganizationsLoaded) {
+                    await this.orgStore.getRootOrganizationsWithChildren();
+                }
+                // 只保留公司根节点（parentId=0）
+                this.companies = (this.orgStore.rootOrganizations || [])
+                    .filter(o => o.parentId === 0);
+                if (!this.companyId && this.companies.length > 0) {
+                    this.companyId = this.companies[0].id;
+                }
+            } catch (e) {
+                console.error('load companies failed', e);
+                this.$message.error('加载公司列表失败，请稍后重试');
+            }
+        },
         async loadExecutives() {
+            if (!this.companyId) {
+                this.executives = [];
+                return;
+            }
             this.loading = true;
             try {
-                const result = await api.listExecutives();
+                const result = await api.listExecutives(this.companyId);
                 this.executives = result || [];
             } catch (e) {
                 console.error('load executives failed', e);
@@ -94,6 +127,10 @@ export default {
             }
         },
         async openAddDialog() {
+            if (!this.companyId) {
+                this.$message.warning('请先选择公司');
+                return;
+            }
             // 直接进本页时组织树可能还没加载，选择成员需要它
             if (!this.orgStore.rootOrganizationsLoaded) {
                 try {
@@ -113,7 +150,7 @@ export default {
                 return;
             }
             try {
-                const result = await api.addExecutives(ids);
+                const result = await api.addExecutives(this.companyId, ids);
                 const added = result && result.added != null ? result.added : ids.length;
                 this.$message.success('已添加 ' + added + ' 位高管');
                 await this.loadExecutives();
@@ -132,7 +169,7 @@ export default {
                 return; // 取消
             }
             try {
-                await api.deleteExecutive(row.employeeId);
+                await api.deleteExecutive(this.companyId, row.employeeId);
                 this.$message.success('已移除');
                 await this.loadExecutives();
             } catch (e) {

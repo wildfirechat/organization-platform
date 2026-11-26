@@ -72,6 +72,12 @@ export default {
             default: Number.MAX_VALUE,
             required: false,
         },
+        /** >0 时只展示该公司的组织树（高管按公司管理时使用） */
+        companyId: {
+            type: Number,
+            default: 0,
+            required: false,
+        },
         onCancel: {
             type: Function,
             required: true,
@@ -103,7 +109,11 @@ export default {
 
     computed: {
         rootOrganizations() {
-            return this.orgStore.rootOrganizations;
+            const roots = this.orgStore.rootOrganizations || [];
+            if (this.companyId > 0) {
+                return roots.filter(o => o.id === this.companyId);
+            }
+            return roots;
         }
     },
 

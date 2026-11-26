@@ -496,9 +496,10 @@ public class ApiController {
     高管名单：列表（连员工表）、批量添加、移除
      */
     @PostMapping(value = "executive/list", produces = "application/json;charset=UTF-8")
-    public Object listExecutives() {
-        LOG.info("Request: listExecutives");
-        return mService.listExecutives();
+    public Object listExecutives(@RequestBody(required = false) ExecutiveRequest request) {
+        int companyId = request == null ? 0 : request.companyId;
+        LOG.info("Request: listExecutives, companyId: {}", companyId);
+        return mService.listExecutives(companyId);
     }
 
     @Transactional
@@ -508,17 +509,20 @@ public class ApiController {
         if ((ids == null || ids.isEmpty()) && request.employeeId != null && !request.employeeId.isEmpty()) {
             ids = Collections.singletonList(request.employeeId);
         }
-        LOG.info("Request: addExecutives, employeeIds: {}", ids);
-        Object result = mService.addExecutives(ids);
-        recordOpLog("添加高管", "用户ID：" + ids, result);
+        LOG.info("Request: addExecutives, companyId: {}, employeeIds: {}", request.companyId, ids);
+        Object result = mService.addExecutives(request.companyId, ids);
+        recordOpLog("添加高管", "公司ID：" + request.companyId + "，用户ID：" + ids, result,
+                request.companyId, "executive", ids == null ? null : ids.toString());
         return result;
     }
 
     @PostMapping(value = "executive/delete", produces = "application/json;charset=UTF-8")
     public Object deleteExecutive(@RequestBody ExecutiveRequest request) {
-        LOG.info("Request: deleteExecutive, employeeId: {}", request.employeeId);
-        Object result = mService.deleteExecutive(request.employeeId);
-        recordOpLog("移除高管", "用户ID：" + request.employeeId, result);
+        LOG.info("Request: deleteExecutive, companyId: {}, employeeId: {}",
+                request.companyId, request.employeeId);
+        Object result = mService.deleteExecutive(request.companyId, request.employeeId);
+        recordOpLog("移除高管", "公司ID：" + request.companyId + "，用户ID：" + request.employeeId, result,
+                request.companyId, "executive", request.employeeId);
         return result;
     }
 
