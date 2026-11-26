@@ -1,6 +1,7 @@
 package cn.wildfirechat.org.robot;
 
 import cn.wildfirechat.org.RestResult;
+import cn.wildfirechat.org.config.SystemConfigService;
 import cn.wildfirechat.org.jpa.CompanyRobotEntity;
 import cn.wildfirechat.org.jpa.CompanyRobotRepository;
 import cn.wildfirechat.org.pojo.CompanyRobotPojo;
@@ -42,6 +43,8 @@ public class CompanyRobotService {
     private ScopeService scopeService;
     @Autowired
     private OrganizationTreeCache organizationTreeCache;
+    @Autowired
+    private SystemConfigService systemConfigService;
 
     // ------------------------------------------------------------------ 管理后台
 
@@ -129,6 +132,7 @@ public class CompanyRobotService {
         entity.sort = companyRobotRepository.maxSort(companyId) + 1;
         entity.createdAt = now;
         companyRobotRepository.save(entity);
+        systemConfigService.bumpOrgVersion();
         LOG.info("company robot added, companyId: {}, robotId: {}", companyId, robotId);
         return RestResult.ok(toPojo(entity));
     }
@@ -147,6 +151,7 @@ public class CompanyRobotService {
         checkManageCompany(companyId);
         companyRobotRepository.findByCompanyIdAndRobotId(companyId, robotId).ifPresent(companyRobotRepository::delete);
         normalizeSort(companyId);
+        systemConfigService.bumpOrgVersion();
         LOG.info("company robot removed, companyId: {}, robotId: {}", companyId, robotId);
         return RestResult.ok(null);
     }
@@ -185,6 +190,7 @@ public class CompanyRobotService {
             }
         }
         companyRobotRepository.saveAll(toSave);
+        systemConfigService.bumpOrgVersion();
         return RestResult.ok(toPojos(toSave));
     }
 
