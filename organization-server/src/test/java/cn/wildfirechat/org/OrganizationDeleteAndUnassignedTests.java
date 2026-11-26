@@ -259,7 +259,68 @@ class OrganizationDeleteAndUnassignedTests {
                 service.queryOrganizationDeleteInfo(dept.id).getResult();
         assertTrue(deptInfo2.canDelete);
         assertEquals(1, deptInfo2.employeeCount);
-        assertTrue(deptInfo2.message.contains("移动到上级部门"), deptInfo2.message);
+        assertEquals("该部门下 1 名员工将移动到上级部门「公司」，是否继续？", deptInfo2.message);
+    }
+
+    @Test
+    @Transactional
+    void deleteInfoDistinguishesEmployeesMovedUpAndKeptInOtherDepartments() throws Exception {
+        OrganizationEntity company = org("公司", 0);
+        OrganizationEntity deptA = org("A部门", company.id);
+        OrganizationEntity deptB = org("B部门", company.id);
+
+        seedEmployeeInDepartment("emp_only", company, deptA);
+        employee("emp_multi", "多部门员工");
+        relationship("emp_multi", company.id, 0, 0, false);
+        relationship("emp_multi", deptA.id, 1, company.id, true);
+        relationship("emp_multi", deptB.id, 1, company.id, true);
+        EmployeeEntity multi = employeeEntityRepository.findById("emp_multi").orElseThrow(IllegalStateException::new);
+        multi.organizationId = deptA.id;
+        employeeEntityRepository.save(multi);
+
+        OrganizationDeleteInfoPojo info = (OrganizationDeleteInfoPojo)
+                service.queryOrganizationDeleteInfo(deptA.id).getResult();
+        assertEquals(2, info.employeeCount);
+        assertEquals(1, info.moveToParentCount, "只有 emp_only 需要移动到上级部门");
+        assertEquals(1, info.keepOtherDepartmentCount, "emp_multi 只移除本部门、保留 B 部门");
+        assertEquals("该部门下共 2 名员工：其中 1 名将移动到上级部门「公司」；"
+                        + "另外 1 名同时属于其它部门，仅移出本部门（保留其它部门任职），是否继续？",
+                info.message);
+
+        RestResult result = service.deleteOrganization(deptA.id);
+        assertEquals(0, result.getCode());
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Object> payload = (java.util.Map<String, Object>) result.getResult();
+        assertEquals(1, payload.get("movedToParent"));
+        assertEquals(1, payload.get("keptOtherDepartments"));
+
+        assertEquals(company.id, employeeEntityRepository.findById("emp_only").get().organizationId);
+        assertEquals(Collections.singletonList(deptB.id), bottomOrgIds("emp_multi"));
+        assertEquals(deptB.id, employeeEntityRepository.findById("emp_multi").get().organizationId);
+    }
+
+    @Test
+    @Transactional
+    void deleteInfoForOnlyMultiDepartmentEmployeesDoesNotMentionMovingUp() throws Exception {
+        OrganizationEntity company = org("公司", 0);
+        OrganizationEntity deptA = org("A部门", company.id);
+        OrganizationEntity deptB = org("B部门", company.id);
+        employee("emp_multi2", "多部门员工2");
+        relationship("emp_multi2", company.id, 0, 0, false);
+        relationship("emp_multi2", deptA.id, 1, company.id, true);
+        relationship("emp_multi2", deptB.id, 1, company.id, true);
+        EmployeeEntity multi = employeeEntityRepository.findById("emp_multi2").orElseThrow(IllegalStateException::new);
+        multi.organizationId = deptA.id;
+        employeeEntityRepository.save(multi);
+
+        OrganizationDeleteInfoPojo info = (OrganizationDeleteInfoPojo)
+                service.queryOrganizationDeleteInfo(deptA.id).getResult();
+        assertEquals(1, info.employeeCount);
+        assertEquals(0, info.moveToParentCount);
+        assertEquals(1, info.keepOtherDepartmentCount);
+        assertFalse(info.message.contains("移动到上级部门"), info.message);
+        assertEquals("该部门下 1 名员工同时属于其它部门，删除后仅移出本部门（保留其它部门任职），是否继续？",
+                info.message);
     }
 
     // ------------------------------------------------------------------ 未分配员工

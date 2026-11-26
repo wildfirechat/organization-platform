@@ -9,6 +9,10 @@ public class OrganizationDeleteInfoPojo {
     public String parentName;
     public int childCount;
     public int employeeCount;
+    /** 只属于本部门、删除后需要移动到上级部门的员工数 */
+    public int moveToParentCount;
+    /** 同时属于其它部门、删除后只移出本部门、保留其它部门任职的员工数 */
+    public int keepOtherDepartmentCount;
     public boolean canDelete;
     public String message;
 }

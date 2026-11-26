@@ -1296,7 +1296,8 @@ public class ServiceImpl implements Service {
 
         // 2. 直属员工处理：公司（根节点）有员工直接拒绝；普通部门把员工安全上移到父部门
         List<EmployeeEntity> employees = employeeEntityRepository.findByOrganizationId(id);
-        int movedEmployees = 0;
+        int movedToParent = 0;
+        int keptOtherDepartments = 0;
         if (organization.parentId == 0) {
             if (!employees.isEmpty()) {
                 LOG.warn("Delete company rejected - has {} employees: {}", employees.size(), id);
@@ -1318,6 +1319,9 @@ public class ServiceImpl implements Service {
                 // 员工只属于被删部门时，移动到父部门；否则只移除该部门关系，保留其它部门任职
                 if (remainingDepartments.isEmpty()) {
                     remainingDepartments.add(organization.parentId);
+                    movedToParent++;
+                } else {
+                    keptOtherDepartments++;
                 }
                 RelationshipSync sync = rebuildEmployeeRelationships(employee.employeeId, remainingDepartments);
                 syncEmployeeGroups(employee.employeeId, sync);
@@ -1328,7 +1332,6 @@ public class ServiceImpl implements Service {
                     entity.updateDt = System.currentTimeMillis();
                     employeeEntityRepository.save(entity);
                 }
-                movedEmployees++;
             }
         }
 
@@ -1345,9 +1348,11 @@ public class ServiceImpl implements Service {
         // 4. 删除组织，并做一次悬挂关系兜底清理
         organizationEntityRepository.deleteById(id);
         cleanupDanglingRelationships();
-        LOG.info("Organization deleted successfully, id: {}, movedEmployees: {}", id, movedEmployees);
+        LOG.info("Organization deleted successfully, id: {}, movedToParent: {}, keptOtherDepartments: {}",
+                id, movedToParent, keptOtherDepartments);
         Map<String, Object> result = new HashMap<>();
-        result.put("movedEmployees", movedEmployees);
+        result.put("movedToParent", movedToParent);
+        result.put("keptOtherDepartments", keptOtherDepartments);
         return RestResult.ok(result);
     }
 
@@ -3080,6 +3085,28 @@ public class ServiceImpl implements Service {
             organizationEntityRepository.findById(organization.parentId)
                     .ifPresent(parent -> info.parentName = parent.name);
         }
+
+        // 区分“只属于本部门、会被移动到上级部门”和“同时属于其它部门、只移除本部门关系”的员工
+        List<EmployeeEntity> directEmployees = employeeEntityRepository.findByOrganizationId(id);
+        info.employeeCount = directEmployees.size();
+        for (EmployeeEntity employee : directEmployees) {
+            boolean hasOtherDepartment = false;
+            for (RelationshipEntity relationship : relationshipEntityRepository.getEmployeeRelationships(employee.employeeId)) {
+                if (!relationship.bottom || relationship.organizationId == id) {
+                    continue;
+                }
+                if (organizationEntityRepository.findById(relationship.organizationId).isPresent()) {
+                    hasOtherDepartment = true;
+                    break;
+                }
+            }
+            if (hasOtherDepartment) {
+                info.keepOtherDepartmentCount++;
+            } else {
+                info.moveToParentCount++;
+            }
+        }
+
         if (info.childCount > 0) {
             info.canDelete = false;
             info.message = "该组织下还有 " + info.childCount + " 个下级部门，请先删除下级部门";
@@ -3089,13 +3116,25 @@ public class ServiceImpl implements Service {
         } else if (isCompany) {
             info.canDelete = true;
             info.message = "确定删除公司「" + organization.name + "」吗？";
-        } else if (info.employeeCount > 0) {
-            info.canDelete = true;
-            info.message = "该部门下 " + info.employeeCount + " 名员工将移动到上级部门「"
-                    + (info.parentName == null ? "" : info.parentName) + "」，是否继续？";
-        } else {
+        } else if (info.employeeCount == 0) {
             info.canDelete = true;
             info.message = "确定删除部门「" + organization.name + "」吗？";
+        } else if (info.keepOtherDepartmentCount == 0) {
+            // 全部员工都只属于本部门：会移动到上级部门
+            info.canDelete = true;
+            info.message = "该部门下 " + info.moveToParentCount + " 名员工将移动到上级部门「"
+                    + (info.parentName == null ? "" : info.parentName) + "」，是否继续？";
+        } else if (info.moveToParentCount == 0) {
+            // 全部员工都同时属于其它部门：只移出本部门
+            info.canDelete = true;
+            info.message = "该部门下 " + info.keepOtherDepartmentCount
+                    + " 名员工同时属于其它部门，删除后仅移出本部门（保留其它部门任职），是否继续？";
+        } else {
+            // 混合场景：分别说明两类员工去向
+            info.canDelete = true;
+            info.message = "该部门下共 " + info.employeeCount + " 名员工：其中 " + info.moveToParentCount
+                    + " 名将移动到上级部门「" + (info.parentName == null ? "" : info.parentName) + "」；另外 "
+                    + info.keepOtherDepartmentCount + " 名同时属于其它部门，仅移出本部门（保留其它部门任职），是否继续？";
         }
         return RestResult.ok(info);
     }
