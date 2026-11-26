@@ -24,8 +24,9 @@ public class ImportJobErrorEntity {
     @Column(name = "row_no")
     public int rowNo;
 
-    @Column(length = 64)
-    public String column;
+    /** MySQL 保留字 COLUMN，不能直接作为列名，映射为 column_name */
+    @Column(length = 64, name = "column_name")
+    public String columnName;
 
     @Column(length = 1024)
     public String reason;

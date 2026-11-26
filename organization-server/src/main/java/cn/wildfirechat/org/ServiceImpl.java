@@ -3046,7 +3046,7 @@ public class ServiceImpl implements Service {
                 ImportJobErrorEntity entity = new ImportJobErrorEntity();
                 entity.jobId = jobId;
                 entity.rowNo = error.rowNo;
-                entity.column = error.column;
+                entity.columnName = error.column;
                 entity.reason = error.reason;
                 entity.createDt = now;
                 entities.add(entity);
@@ -3086,7 +3086,7 @@ public class ServiceImpl implements Service {
         errorPage.getContent().forEach(entity -> {
             ImportJobErrorPojo pojo = new ImportJobErrorPojo();
             pojo.rowNo = entity.rowNo;
-            pojo.column = entity.column;
+            pojo.column = entity.columnName;
             pojo.reason = entity.reason;
             response.contents.add(pojo);
         });
