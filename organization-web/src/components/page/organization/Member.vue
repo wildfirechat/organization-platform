@@ -14,7 +14,7 @@
                     <span class="pane-title">组织架构</span>
                 </div>
                 <el-scrollbar class="tree-scroll">
-                    <el-tree :data="rootOrganizations"
+                    <el-tree :data="treeData"
                              ref="tree"
                              :expand-on-click-node="true"
                              :props="defaultProps"
@@ -30,7 +30,7 @@
                             <span class="custom-tree-node">
                                 <span class="node-label wf-ellipsis">{{ node.label }}</span>
                                 <span class="node-count wf-num">{{ node.data.memberCount || 0 }}</span>
-                                <el-dropdown class="node-actions" trigger="click"
+                                <el-dropdown v-if="!node.data.unassigned" class="node-actions" trigger="click"
                                              @command="handleDepartmentCommand">
                                     <span class="node-more" @click.stop>
                                         <el-icon><MoreFilled/></el-icon>
@@ -82,7 +82,7 @@
                                             </el-dropdown-item>
                                             <el-dropdown-item divided class="danger-item"
                                                               :command="{ c: 'remove', node: node, depart: node.data }">
-                                                删除部门
+                                                {{ node.level > 1 ? '删除部门' : '删除公司' }}
                                             </el-dropdown-item>
                                         </el-dropdown-menu>
                                     </template>
@@ -111,13 +111,14 @@
                                 部门负责人：{{ currentOrg.managerName }}
                             </div>
                         </div>
-                        <el-button type="primary" :icon="Plus" @click="showAddDepartmentMemberDialog = true">
+                        <el-button v-if="!isUnassignedOrg" type="primary" :icon="Plus"
+                                   @click="showAddDepartmentMemberDialog = true">
                             添加成员
                         </el-button>
                     </div>
 
                     <el-table ref="multipleTable" v-loading="loadingEmployees" :data="currentOrgEmployees"
-                              empty-text="当前公司或部门没有直属员工" class="member-table" height="100%"
+                              :empty-text="isUnassignedOrg ? '没有未分配员工' : '当前公司或部门没有直属员工'" class="member-table" :height="isUnassignedOrg ? 'calc(100% - 56px)' : '100%'"
                               @row-click="handleClickEmployee">
                         <el-table-column label="成员" min-width="200">
                             <template v-slot="scope">
@@ -156,21 +157,42 @@
                         </el-table-column>
                         <el-table-column label="操作" width="240" align="right" fixed="right">
                             <template v-slot="scope">
-                                <el-button @click.stop="handleTransferDepartment(scope.row)" link type="primary"
-                                           size="small">变更部门
-                                </el-button>
-                                <el-button @click.stop="handleUpdatePassword(scope.row)" link type="primary"
-                                           size="small">修改密码
-                                </el-button>
-                                <el-button @click.stop="handleDeleteEmployee(scope.row)" link type="danger"
-                                           size="small">操作离职
-                                </el-button>
+                                <template v-if="isUnassignedOrg">
+                                    <el-button @click.stop="handleTransferDepartment(scope.row)" link type="primary"
+                                               size="small">分配到部门
+                                    </el-button>
+                                    <el-button @click.stop="handleUnassignedDelete(scope.row)" link type="danger"
+                                               size="small">删除员工
+                                    </el-button>
+                                </template>
+                                <template v-else>
+                                    <el-button @click.stop="handleTransferDepartment(scope.row)" link type="primary"
+                                               size="small">变更部门
+                                    </el-button>
+                                    <el-button @click.stop="handleUpdatePassword(scope.row)" link type="primary"
+                                               size="small">修改密码
+                                    </el-button>
+                                    <el-button @click.stop="handleDeleteEmployee(scope.row)" link type="danger"
+                                               size="small">操作离职
+                                    </el-button>
+                                </template>
                             </template>
                         </el-table-column>
                     </el-table>
+                    <div v-if="isUnassignedOrg && unassignedTotal > 0" class="unassigned-pagination">
+                        <el-pagination
+                            background
+                            layout="total, sizes, prev, pager, next"
+                            :current-page="unassignedPage + 1"
+                            :page-size="unassignedPageSize"
+                            :page-sizes="[10, 20, 50, 100]"
+                            :total="unassignedTotal"
+                            @current-change="handleUnassignedPageChange"
+                            @size-change="handleUnassignedSizeChange"/>
+                    </div>
                 </template>
 
-                <el-empty v-else-if="rootOrganizations.length > 0" description="请在左侧选择一个部门" :image-size="90"/>
+                <el-empty v-else-if="treeData.length > 0" description="请在左侧选择一个部门" :image-size="90"/>
 
                 <el-empty v-else description="还没有任何部门数据，先批量导入组织架构吧" :image-size="90">
                     <el-button type="primary" :icon="Upload" @click="importMember">批量导入</el-button>
@@ -350,6 +372,10 @@ export default {
             currentEmployee: null,
             currentOrgEmployees: [],
             loadingEmployees: false,
+            unassignedCount: 0,
+            unassignedTotal: 0,
+            unassignedPage: 0,
+            unassignedPageSize: 20,
 
             showDeleteEmployeeDialog: false,
             showUpdateDepartmentDialog: false,
@@ -388,6 +414,27 @@ export default {
     computed: {
         rootOrganizations() {
             return this.orgStore.rootOrganizations;
+        },
+        isUnassignedOrg() {
+            return !!(this.currentOrg && this.currentOrg.unassigned);
+        },
+        // 树数据 = 真实公司 + “未分配员工”虚拟节点（有孤儿员工时才出现）
+        treeData() {
+            const roots = this.rootOrganizations || [];
+            if (!this.unassignedCount) {
+                return roots;
+            }
+            return roots.concat([{
+                id: -1,
+                parentId: 0,
+                name: '未分配员工',
+                label: `未分配员工（${this.unassignedCount}）`,
+                memberCount: this.unassignedCount,
+                unassigned: true,
+                leaf: true,
+                type: 0,
+                children: []
+            }]);
         }
     },
     watch: {
@@ -406,9 +453,13 @@ export default {
     },
 
     activated() {
+        this.loadUnassignedCount();
         if (this.rootOrganizations.length === 0) {
             this.orgStore.getRootOrganizationsWithChildren()
-                .then(() => this.selectDefaultOrg())
+                .then(() => {
+                    this.loadUnassignedCount();
+                    this.selectDefaultOrg();
+                })
                 .catch(e => {
                     console.error('getRootOrganizationsWithChildren error', e);
                 })
@@ -424,7 +475,7 @@ export default {
     methods: {
         // 进入页面时默认选中第一个根部门并加载其成员，避免右侧一片空白
         selectDefaultOrg() {
-            const first = this.rootOrganizations[0];
+            const first = this.treeData[0];
             if (!first) {
                 return;
             }
@@ -441,6 +492,17 @@ export default {
         },
         async handleNodeClick(data) {
             console.log('node click', data)
+            if (data && data.unassigned) {
+                this.currentOrg = {
+                    id: -1,
+                    parentId: 0,
+                    name: '未分配员工',
+                    unassigned: true,
+                    memberCount: this.unassignedCount
+                };
+                await this.loadUnassignedEmployees(0, this.unassignedPageSize);
+                return;
+            }
             this.currentOrg = data;
             if (data.id) {
                 this.loadingEmployees = true;
@@ -519,7 +581,11 @@ export default {
         },
         onTransferSuccess() {
             this.showTransferDepartmentDialog = false;
-            this.reloadCurrentOrg();
+            if (this.isUnassignedOrg) {
+                this.refreshUnassigned();
+            } else {
+                this.reloadCurrentOrg();
+            }
         },
         handleUpdatePassword(data) {
             this.employeeToUpdatePassword = data;
@@ -569,11 +635,7 @@ export default {
                     this.targetNode = command.node;
                     break;
                 case "remove":
-                    this.orgStore.removeOrganization({organization: command.depart, dismissGroup: true})
-                        .then(() => {
-                            let parentNode = command.node.parent;
-                            this.updateTreeNode(parentNode);
-                        });
+                    this.removeOrganizationWithConfirm(command);
                     break;
                 case 'create-org-group':
                     api.createOrganizationGroup(command.depart.id, '').then(() => {
@@ -827,6 +889,107 @@ export default {
                 this.$message.error('设置部门领导失败');
             }
         },
+        async loadUnassignedCount() {
+            try {
+                const data = await api.queryUnassignedEmployees(0, 1);
+                this.unassignedCount = (data && data.totalCount) || 0;
+                if (this.isUnassignedOrg) {
+                    this.currentOrg.memberCount = this.unassignedCount;
+                }
+            } catch (e) {
+                console.warn('load unassigned count failed', e);
+            }
+        },
+        async loadUnassignedEmployees(page = this.unassignedPage, size = this.unassignedPageSize) {
+            this.loadingEmployees = true;
+            try {
+                const data = await api.queryUnassignedEmployees(page, size);
+                const total = (data && data.totalCount) || 0;
+                // 删除/调岗后当前页可能已越界，回退到最后一页
+                if (total > 0 && page > 0 && page * size >= total) {
+                    this.unassignedTotal = total;
+                    this.unassignedCount = total;
+                    this.loadingEmployees = false;
+                    await this.loadUnassignedEmployees(page - 1, size);
+                    return;
+                }
+                this.unassignedPage = page;
+                this.unassignedPageSize = size;
+                this.unassignedTotal = total;
+                this.unassignedCount = total;
+                this.currentOrgEmployees = (data && data.contents) || [];
+                if (this.currentOrg) {
+                    this.currentOrg.memberCount = total;
+                }
+            } finally {
+                this.loadingEmployees = false;
+            }
+        },
+        async handleUnassignedPageChange(page) {
+            await this.loadUnassignedEmployees(page - 1, this.unassignedPageSize);
+        },
+        async handleUnassignedSizeChange(size) {
+            await this.loadUnassignedEmployees(0, size);
+        },
+        async refreshUnassigned() {
+            await this.loadUnassignedCount();
+            if (this.isUnassignedOrg) {
+                await this.loadUnassignedEmployees();
+                // 处理完最后一个未分配员工后，虚拟节点消失，右侧回到默认部门
+                if (this.unassignedCount === 0) {
+                    if (this.treeData.length > 0) {
+                        this.selectDefaultOrg();
+                    } else {
+                        this.currentOrg = null;
+                        this.currentOrgEmployees = [];
+                    }
+                }
+            }
+        },
+        async handleUnassignedDelete(row) {
+            try {
+                await this.$confirm(
+                    `删除员工「${row.name || row.employeeId}」的组织档案？该员工的 IM 用户不会被删除。`,
+                    '删除未分配员工', {type: 'warning'});
+            } catch (e) {
+                return;
+            }
+            try {
+                await api.deleteEmployee(row.employeeId, false);
+                this.$message.success('已删除员工档案');
+                await this.refreshUnassigned();
+            } catch (e) {
+                // 拦截器已提示
+            }
+        },
+        async removeOrganizationWithConfirm(command) {
+            try {
+                const info = await api.queryOrganizationDeleteInfo(command.depart.id);
+                if (!info.canDelete) {
+                    this.$message.warning(info.message);
+                    return;
+                }
+                try {
+                    await this.$confirm(info.message, info.isCompany ? '删除公司' : '删除部门',
+                        {type: 'warning', confirmButtonText: '确定删除'});
+                } catch (e) {
+                    return; // 用户取消
+                }
+                // 后端删除时会自行解散部门群，这里不再重复调用解散接口，避免误报
+                await this.orgStore.removeOrganization({organization: command.depart, dismissGroup: false});
+                this.$message.success('删除成功');
+                const parentNode = command.node.parent;
+                if (parentNode) {
+                    this.updateTreeNode(parentNode);
+                }
+                if (this.currentOrg && this.currentOrg.id === command.depart.id) {
+                    this.selectDefaultOrg();
+                }
+                this.loadUnassignedCount();
+            } catch (e) {
+                // 拦截器已提示；保留当前树状态
+            }
+        },
         updateTreeNode(node) {
             node.loaded = false;
             node.data._force = true;
@@ -987,6 +1150,13 @@ export default {
 .member-table {
     flex: 1;
     min-height: 0;
+}
+
+.unassigned-pagination {
+    display: flex;
+    justify-content: flex-end;
+    flex-shrink: 0;
+    padding: 10px 12px 0;
 }
 
 .member-table :deep(.el-table__row) {

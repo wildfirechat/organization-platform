@@ -18,6 +18,14 @@ public interface RelationshipEntityRepository extends CrudRepository<Relationshi
     @Query(value = "select distinct employee_id from t_relationship where organization_id = ?1", nativeQuery = true)
     List<String> getOrganizationMembers(int organizationId);
 
+    /** 组织直属成员数（bottom=true，不含下级部门） */
+    @Query(value = "select count(distinct employee_id) from t_relationship where organization_id = ?1 and bottom = true", nativeQuery = true)
+    long countDirectMembers(int organizationId);
+
+    /** 指向已删除组织的悬挂关系（历史数据清理用） */
+    @Query(value = "select r.* from t_relationship r left join t_organization o on r.organization_id = o.id where o.id is null", nativeQuery = true)
+    List<RelationshipEntity> findDanglingRelationships();
+
     @Query(value = "select distinct employee_id from t_relationship where organization_id in (?1) ", nativeQuery = true)
     List<String> getOrganizationBatchMembers(List<Integer> organizationIds);
 

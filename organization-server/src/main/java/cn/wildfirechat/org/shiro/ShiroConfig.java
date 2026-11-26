@@ -65,6 +65,7 @@ public class ShiroConfig {
         filterChainDefinitionMap.put("/api/organization/root", "perms[user:view]");
         filterChainDefinitionMap.put("/api/organization/search", "perms[user:view]");
         filterChainDefinitionMap.put("/api/organization/delete", "perms[user:admin]");
+        filterChainDefinitionMap.put("/api/organization/delete_info", "perms[user:admin]");
         filterChainDefinitionMap.put("/api/organization/create_group", "perms[user:admin]");
         filterChainDefinitionMap.put("/api/organization/dismiss_group", "perms[user:admin]");
         filterChainDefinitionMap.put("/api/organization/repair_group", "perms[user:admin]");
@@ -77,6 +78,7 @@ public class ShiroConfig {
         filterChainDefinitionMap.put("/api/employee/delete", "perms[user:admin]");
         filterChainDefinitionMap.put("/api/employee/update_password", "perms[user:admin]");
         filterChainDefinitionMap.put("/api/employee/search", "perms[user:view]");
+        filterChainDefinitionMap.put("/api/employee/unassigned", "perms[user:admin]");
         filterChainDefinitionMap.put("/api/relationship/employee", "perms[user:view]");
         // 高管名单：管理后台维护，需要 admin 权限
         filterChainDefinitionMap.put("/api/executive/list", "perms[user:admin]");

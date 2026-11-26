@@ -44,6 +44,12 @@ public interface Service {
     RestResult updateEmployeePassword(String employeeId, String password) throws Exception;
 
     RestResult queryEmployeeRelationship(String employeeId);
+
+    /** 删除组织前检查：子部门数、直属员工数、是否允许删除、删除后员工去向 */
+    RestResult queryOrganizationDeleteInfo(int id);
+
+    /** 未分配员工（没有任何有效组织关系，通常是历史删除组织遗留） */
+    RestResult queryUnassignedEmployees(int page, int count);
     RestResult importOrganization(MultipartFile file);
     RestResult queryImportJob(String jobId);
     RestResult resetAll();

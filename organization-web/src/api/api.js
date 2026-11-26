@@ -43,6 +43,16 @@ export default {
     async deleteOrganization(organization) {
         return axios.post('/organization/delete', {id: organization.id})
     },
+
+    /** 删除组织前检查：子部门数/直属员工数/是否允许删除/员工去向 */
+    async queryOrganizationDeleteInfo(id) {
+        return axios.post('/organization/delete_info', {id});
+    },
+
+    /** 未分配员工（没有任何有效组织关系，通常是历史删除组织遗留） */
+    async queryUnassignedEmployees(page = 0, count = 20) {
+        return axios.post('/employee/unassigned', {page, count});
+    },
     async createOrganizationGroup(orgId, groupId) {
         return axios.post('/organization/create_group', {id: orgId, groupId: groupId});
     },

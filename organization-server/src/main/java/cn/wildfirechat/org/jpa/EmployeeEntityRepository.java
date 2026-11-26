@@ -23,6 +23,19 @@ public interface EmployeeEntityRepository extends CrudRepository<EmployeeEntity,
     @Query(value = "select * from t_employee where employee_id in (select distinct(employee_id) from t_relationship where organization_id = ?1 and bottom = true) order by sort", nativeQuery = true)
     List<EmployeeEntity> findByOrganizationId(int organizationId);
 
+    /**
+     * 未分配员工：没有任何一条关系指向现存组织。
+     * 历史删除部门/公司后可能产生（关系指向已删除组织），管理后台用“未分配员工”节点统一展示和处理。
+     */
+    @Query(value = "select * from t_employee e where not exists ("
+            + " select 1 from t_relationship r join t_organization o on r.organization_id = o.id"
+            + " where r.employee_id = e.employee_id) order by e.employee_id asc",
+            countQuery = "select count(*) from t_employee e where not exists ("
+            + " select 1 from t_relationship r join t_organization o on r.organization_id = o.id"
+            + " where r.employee_id = e.employee_id)",
+            nativeQuery = true)
+    Page<EmployeeEntity> findUnassignedEmployees(Pageable pageable);
+
     @Query(value = "select * from t_employee where (name like CONCAT('%',?1,'%') escape '!' or mobile = ?2) and employee_id in (select distinct(employee_id) from t_relationship where organization_id = ?3 ) order by sort asc, employee_id asc",
             countQuery = "select count(*) from t_employee where (name like  CONCAT('%',?1,'%') escape '!' or mobile = ?2) and employee_id in (select distinct(employee_id) from t_relationship where organization_id = ?3 )",
             nativeQuery = true)
